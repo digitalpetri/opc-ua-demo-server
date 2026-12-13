@@ -10,6 +10,7 @@ import com.digitalpetri.opcua.server.namespace.demo.DemoValueFilters;
 import com.digitalpetri.opcua.server.namespace.demo.types.NestedNode;
 import com.digitalpetri.opcua.server.namespace.demo.types.NullableFieldsStruct;
 import com.digitalpetri.opcua.server.namespace.demo.types.RefinableStruct;
+import com.digitalpetri.opcua.server.namespace.test.DataTypeTestNamespace;
 import com.digitalpetri.opcua.test.DataTypeTestNodeIds;
 import com.digitalpetri.opcua.test.types.ConcreteTestType;
 import com.digitalpetri.opcua.test.types.ConcreteTestTypeEx;
@@ -137,7 +138,7 @@ public final class DemoConstraintsFragment extends DemoAddressSpaceFragment {
 
   private void addNodes() {
     NamespaceTable nsTable = getServer().getNamespaceTable();
-    EncodingContext encodingContext = getServer().getStaticEncodingContext();
+    EncodingContext encodingContext = DataTypeTestNamespace.createDemoEncodingContext(getServer());
 
     UaFolderNode rootFolder =
         addFolder(

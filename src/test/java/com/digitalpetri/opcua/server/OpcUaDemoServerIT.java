@@ -2,6 +2,8 @@ package com.digitalpetri.opcua.server;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.typesafe.config.ConfigException;
+import com.typesafe.config.ConfigFactory;
 import java.nio.file.Path;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +29,26 @@ class OpcUaDemoServerIT {
     if (server != null) {
       server.shutdown();
     }
+  }
+
+  @Test
+  void rejectsLegacyReverseConnectTargets(@TempDir Path tempDir) {
+    var config = ConfigFactory.parseString("reverse-connect.target-list = [{ enabled = true }]");
+
+    ConfigException.BadValue error =
+        assertThrows(
+            ConfigException.BadValue.class,
+            () -> OpcUaTestServerBuilder.builder().withDataDir(tempDir).withConfig(config).build());
+
+    assertTrue(error.getMessage().contains("Milo 1.2.0 removed Reverse Connect"));
+  }
+
+  @Test
+  void acceptsLegacyEmptyTargetList(@TempDir Path tempDir) throws Exception {
+    var config = ConfigFactory.parseString("reverse-connect.target-list = []");
+
+    server = OpcUaTestServerBuilder.builder().withDataDir(tempDir).withConfig(config).build();
+    server.startup();
   }
 
   @Test

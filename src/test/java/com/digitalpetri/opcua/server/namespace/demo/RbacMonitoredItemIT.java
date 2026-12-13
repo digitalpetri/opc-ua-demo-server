@@ -18,13 +18,9 @@ import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.identity.UsernameProvider;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
-import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
-import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
-import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.security.CertificateValidator;
@@ -132,14 +128,12 @@ class RbacMonitoredItemIT {
     // Wait for a sampling cycle to store it, so the grant below changes an answer already cached.
     awaitCachedDenial(SITE_B_VARIABLE);
 
-    UaVariableNode node =
-        server
-            .getServer()
-            .getAddressSpaceManager()
-            .getManagedNode(SITE_B_VARIABLE)
-            .map(UaVariableNode.class::cast)
-            .orElseThrow();
-    node.getFilterChain().addFirst(new GrantReadFilter());
+    // Milo checks RolePermissions as well as UserAccessLevel. Give the Site B variable the
+    // same permissions as Site A, where UserA already has read access.
+    var addressSpace = server.getServer().getAddressSpaceManager();
+    var siteA = addressSpace.getManagedNode(SITE_A_VARIABLE).orElseThrow();
+    var siteB = addressSpace.getManagedNode(SITE_B_VARIABLE).orElseThrow();
+    siteB.getFilterChain().addFirst(new AccessControlFilter(siteA.getRolePermissions()));
 
     // The item samples at 100 ms, so a per-cycle check would have delivered a value by now.
     assertNull(
@@ -187,17 +181,5 @@ class RbacMonitoredItemIT {
       }
     }
     return null;
-  }
-
-  /** Grants every user read and write access by answering UserAccessLevel ahead of RBAC. */
-  private static final class GrantReadFilter implements AttributeFilter {
-
-    @Override
-    public @Nullable Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
-      if (attributeId == AttributeId.UserAccessLevel) {
-        return AccessLevel.toValue(AccessLevel.READ_WRITE);
-      }
-      return ctx.getAttribute(attributeId);
-    }
   }
 }

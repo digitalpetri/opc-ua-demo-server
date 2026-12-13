@@ -20,6 +20,7 @@ import com.digitalpetri.opcua.server.namespace.demo.types.DemoOptionSet;
 import com.digitalpetri.opcua.server.namespace.demo.types.DemoRecord;
 import com.digitalpetri.opcua.server.namespace.demo.types.DemoTypesFragment;
 import com.digitalpetri.opcua.server.namespace.demo.types.StructWithOptionSet;
+import com.digitalpetri.opcua.server.namespace.test.DataTypeTestNamespace;
 import com.digitalpetri.opcua.test.types.ConcreteTestType;
 import com.digitalpetri.opcua.test.types.ConcreteTestTypeEx;
 import com.digitalpetri.opcua.test.types.UnionOfArray;
@@ -112,7 +113,7 @@ class DemoValuesIT {
     NamespaceTable nsTable = server.getServer().getNamespaceTable();
     demoNsIndex = nsTable.getIndex(DemoNamespace.NAMESPACE_URI);
     assertNotNull(demoNsIndex);
-    encodingContext = server.getServer().getStaticEncodingContext();
+    encodingContext = DataTypeTestNamespace.createDemoEncodingContext(server.getServer());
   }
 
   @AfterAll
@@ -744,8 +745,6 @@ class DemoValuesIT {
       assertTrue(writeValue(emptyAbstractMatrix, Variant.NULL_VALUE).isGood());
     }
 
-    // Milo only checks the ExtensionObject backing class, so a Structure variable must reject
-    // encodings of unrelated DataTypes and bodies that do not decode.
     @Test
     void structureVariablesRejectUnrelatedEncodingsAcrossArities() throws Exception {
       ExtensionObject range = encode(new Range(0.0, 1.0));

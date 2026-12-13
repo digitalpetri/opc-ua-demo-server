@@ -1,13 +1,11 @@
 package com.digitalpetri.opcua.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.typesafe.config.ConfigFactory;
 import java.nio.file.Path;
-import java.security.InvalidAlgorithmParameterException;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Map;
@@ -116,10 +114,6 @@ class IncomingCertificateTrustIT {
             () ->
                 validator.validateCertificateChain(
                     chain, PEER_APPLICATION_URI, new String[] {"localhost"}));
-    // With no trust anchors, PKIX path construction fails before Milo can report Untrusted.
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, error.getStatusCode().value());
-    InvalidAlgorithmParameterException cause =
-        assertInstanceOf(InvalidAlgorithmParameterException.class, error.getCause());
-    assertTrue(cause.getMessage().contains("trustAnchors"));
+    assertEquals(StatusCodes.Bad_CertificateUntrusted, error.getStatusCode().value());
   }
 }

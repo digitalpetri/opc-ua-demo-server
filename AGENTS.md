@@ -4,7 +4,7 @@
 
 The Eclipse Milo OPC UA Demo Server is a standalone server for development, interoperability
 testing, and demonstration. It exposes a varied OPC UA address space, including test data, alarms
-and conditions, role-based access control, reverse connect, and standard server objects.
+and conditions, role-based access control, and standard server objects.
 
 **Architecture:**
 
@@ -13,7 +13,6 @@ and conditions, role-based access control, reverse connect, and standard server 
 - **Namespaces:** builds the demo, CTT, alarm, and data-type-test address spaces.
 - **Server objects:** implements standard objects such as FileType, TrustListType, and
   ServerConfigurationType.
-- **Reverse connect:** parses reverse-connect configuration and manages outbound targets.
 
 ## Key Entry Points
 
