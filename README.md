@@ -57,24 +57,39 @@ directories. The default configuration listens on `opc.tcp://localhost:4840/milo
 
 ### Docker
 
-Build the Docker image:
+Published images are available on Docker Hub as `digitalpetri/opc-ua-demo-server`:
+
+- Version tags, such as `1.0.3`, match a [GitHub release](https://github.com/digitalpetri/opc-ua-demo-server/releases).
+- `latest`, `-SNAPSHOT`, and `sha-` tags are development builds from `main`. They can be ahead of
+  the newest release.
+
+Use a version tag when you need a stable server and configuration format:
 
 ```bash
-docker build . -t opc-ua-demo-server
-```
-
-Start the server:
-
-```bash
-docker run --rm -it -p 4840:4840 opc-ua-demo-server
+docker run --rm -it -p 4840:4840 digitalpetri/opc-ua-demo-server:1.0.3
 ```
 
 In order to have access to the `server.conf` file and security directories, you may want to mount a
 volume mapped to the container's `/app/data` directory:
 
 ```bash
-docker run --rm -it -p 4840:4840 -v /tmp/opc-ua-demo-server-data:/app/data opc-ua-demo-server
+docker run --rm -it -p 4840:4840 -v /tmp/opc-ua-demo-server-data:/app/data \
+  digitalpetri/opc-ua-demo-server:1.0.3
 ```
+
+To build the Docker image yourself:
+
+```bash
+docker build . -t opc-ua-demo-server
+```
+
+Start the server from the image you built:
+
+```bash
+docker run --rm -it -p 4840:4840 opc-ua-demo-server
+```
+
+The volume mount above works the same way with a locally built image.
 
 ## Configuration
 
@@ -87,6 +102,28 @@ On startup the server loads its configuration from the active data directory. Wh
 
 The server configuration file is in HOCON format and its configuration keys and values are
 documented with comments.
+
+The server merges `server.conf` over its built-in defaults, so the file only needs the settings you
+want to change. Prefer a file that contains only your overrides:
+
+```hocon
+endpoint-address-list = ["demo.example.com"]
+certificate-hostname-list = ["demo.example.com"]
+```
+
+An override-only file keeps working when you upgrade, because new settings come from the built-in
+defaults of the version you run.
+
+If you copy the full default configuration instead, copy it from the release tag that matches your
+server or image version, for example
+[`v1.0.3`](https://github.com/digitalpetri/opc-ua-demo-server/blob/v1.0.3/src/main/resources/default-server.conf).
+The copy on `main` can be ahead of the newest release. For example, it lists security policies
+that older releases don't support, and those releases fail at startup with
+`No enum constant ... SecurityPolicy`.
+
+The same applies to the full `server.conf` that the server writes on first run. Before you start an
+older version with a data directory that a newer version created, reduce `server.conf` to your
+overrides or replace it with the default configuration for the older version.
 
 ### Alias Names
 
