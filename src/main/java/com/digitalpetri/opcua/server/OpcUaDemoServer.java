@@ -16,10 +16,12 @@ import com.digitalpetri.opcua.server.objects.ServerConfigurationObject;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigException;
 import com.typesafe.config.ConfigFactory;
+import com.typesafe.config.ConfigParseOptions;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.Security;
@@ -811,6 +813,7 @@ public class OpcUaDemoServer extends AbstractLifecycle {
     logger.info("Eclipse Milo OPC UA Demo Server {} started in {}ms", version, startupDuration);
     logger.info("user dir: {}", userDirPath);
     logger.info("data dir: {}", dataDirPath);
+    logger.info("config file: {}", configFilePath);
     logger.info("security dir: {}", dataDirPath.resolve("security"));
     logger.info("security pki dir: {}", dataDirPath.resolve("security").resolve("pki"));
 
@@ -823,24 +826,59 @@ public class OpcUaDemoServer extends AbstractLifecycle {
    *
    * @param configFilePath the configuration file to create on first use or read.
    * @return the resolved configuration.
-   * @throws IOException if the default file cannot be copied.
+   * @throws IOException if the default file cannot be copied, or if the path exists but is not a
+   *     regular, readable file or cannot be read.
    */
   public static Config loadConfiguration(Path configFilePath) throws IOException {
-    if (Files.notExists(configFilePath)) {
+    // Don't follow links here: a dangling symlink must fail the check below, not be overwritten.
+    if (Files.notExists(configFilePath, LinkOption.NOFOLLOW_LINKS)) {
       try (InputStream defaults =
           OpcUaDemoServer.class.getClassLoader().getResourceAsStream("default-server.conf")) {
         if (defaults == null) throw new IOException("Missing default-server.conf");
         Files.copy(defaults, configFilePath);
       }
     }
+
+    checkConfigFile(configFilePath);
+
+    // By default, ConfigFactory.parseFile treats a file it cannot read as an empty config, which
+    // would silently start the server on the built-in defaults.
+    ConfigParseOptions parseOptions = ConfigParseOptions.defaults().setAllowMissing(false);
+
     try {
-      return ConfigFactory.parseFile(configFilePath.toFile())
+      return ConfigFactory.parseFile(configFilePath.toFile(), parseOptions)
           .withFallback(ConfigFactory.parseResources("default-server.conf"))
           .resolve();
+    } catch (ConfigException.IO e) {
+      // An I/O failure carries no configuration values, so its cause is safe to attach.
+      throw new IOException("Unable to read %s".formatted(configFilePath), e.getCause());
     } catch (ConfigException e) {
       // HOCON diagnostics may render identity values. Do not attach the original exception.
       throw new IllegalArgumentException(
           "Unable to load server.conf; check syntax and required substitutions, including gds.registration.identity.password");
+    }
+  }
+
+  /**
+   * Checks that the configuration path is a regular, readable file, following symlinks.
+   *
+   * @param configFilePath the configuration file path to check.
+   * @throws IOException if the path is a directory, not a regular file, or not readable.
+   */
+  private static void checkConfigFile(Path configFilePath) throws IOException {
+    if (Files.isDirectory(configFilePath)) {
+      throw new IOException(
+          ("%s is a directory, not a file. If Docker created it because the host path of a bind"
+                  + " mount did not exist, remove it and mount an existing file.")
+              .formatted(configFilePath));
+    }
+    if (!Files.isRegularFile(configFilePath)) {
+      throw new IOException(
+          "%s is not a regular file, or is a symlink to a missing target."
+              .formatted(configFilePath));
+    }
+    if (!Files.isReadable(configFilePath)) {
+      throw new IOException("%s is not readable.".formatted(configFilePath));
     }
   }
 
