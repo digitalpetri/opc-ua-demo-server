@@ -811,6 +811,7 @@ public class OpcUaDemoServer extends AbstractLifecycle {
     logger.info("Eclipse Milo OPC UA Demo Server {} started in {}ms", version, startupDuration);
     logger.info("user dir: {}", userDirPath);
     logger.info("data dir: {}", dataDirPath);
+    logger.info("config file: {}", configFilePath);
     logger.info("security dir: {}", dataDirPath.resolve("security"));
     logger.info("security pki dir: {}", dataDirPath.resolve("security").resolve("pki"));
 
@@ -823,7 +824,8 @@ public class OpcUaDemoServer extends AbstractLifecycle {
    *
    * @param configFilePath the configuration file to create on first use or read.
    * @return the resolved configuration.
-   * @throws IOException if the default file cannot be copied.
+   * @throws IOException if the default file cannot be copied, or if the path exists but is not a
+   *     regular, readable file.
    */
   public static Config loadConfiguration(Path configFilePath) throws IOException {
     if (Files.notExists(configFilePath)) {
@@ -833,6 +835,17 @@ public class OpcUaDemoServer extends AbstractLifecycle {
         Files.copy(defaults, configFilePath);
       }
     }
+
+    // ConfigFactory.parseFile treats a directory or unreadable file as an empty config, which
+    // would silently start the server on the built-in defaults.
+    if (!Files.isRegularFile(configFilePath) || !Files.isReadable(configFilePath)) {
+      throw new IOException(
+          ("%s is not a regular, readable file. If Docker created it as a directory because the"
+                  + " host path of a bind mount did not exist, remove it and mount an existing"
+                  + " file.")
+              .formatted(configFilePath));
+    }
+
     try {
       return ConfigFactory.parseFile(configFilePath.toFile())
           .withFallback(ConfigFactory.parseResources("default-server.conf"))
