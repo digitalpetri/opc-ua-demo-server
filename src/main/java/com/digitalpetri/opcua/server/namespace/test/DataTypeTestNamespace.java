@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.util.List;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.model.objects.NamespaceMetadataTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.ServerTable;
@@ -19,6 +20,7 @@ import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.DefaultDataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.IdType;
+import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.jspecify.annotations.Nullable;
 
 public class DataTypeTestNamespace extends NodeSetNamespace {
@@ -95,8 +97,8 @@ public class DataTypeTestNamespace extends NodeSetNamespace {
   private void restoreOmittedRolePermissions() {
     // This NodeSet omits RolePermissions. The 0.5.2 loader represents absence as an empty
     // array, which Milo 1.2.0 treats as denying all roles instead of inheriting defaults.
-    for (var node : getNodeManager().getNodes()) {
-      var permissions = node.getRolePermissions();
+    for (UaNode node : getNodeManager().getNodes()) {
+      RolePermissionType[] permissions = node.getRolePermissions();
       if (permissions != null && permissions.length == 0) {
         node.setRolePermissions(null);
       }
