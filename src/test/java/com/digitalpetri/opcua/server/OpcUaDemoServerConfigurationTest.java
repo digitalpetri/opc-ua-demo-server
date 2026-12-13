@@ -1,11 +1,18 @@
 package com.digitalpetri.opcua.server;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
+import com.typesafe.config.Config;
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -24,5 +31,48 @@ class OpcUaDemoServerConfigurationTest {
         error.getMessage().contains(configFilePath.toString()),
         "the error must name the offending path");
     assertTrue(Files.isDirectory(configFilePath), "the existing directory must be left alone");
+  }
+
+  // A dangling symlink must be reported as an invalid config path, not treated as a missing
+  // file and fail with a misleading FileAlreadyExistsException from the first-run copy.
+  @Test
+  void danglingSymlinkFailsWithoutBeingReplaced(@TempDir Path directory) throws Exception {
+    Path configFilePath = directory.resolve("server.conf");
+    Path missingTarget = directory.resolve("missing.conf");
+    Files.createSymbolicLink(configFilePath, missingTarget);
+
+    IOException error =
+        assertThrows(IOException.class, () -> OpcUaDemoServer.loadConfiguration(configFilePath));
+
+    assertFalse(
+        error instanceof FileAlreadyExistsException,
+        "the error must describe the bad path, not a failed first-run copy");
+    assertTrue(Files.isSymbolicLink(configFilePath), "the symlink must be left alone");
+    assertTrue(
+        Files.notExists(missingTarget, LinkOption.NOFOLLOW_LINKS),
+        "no defaults may be written through the symlink");
+  }
+
+  // Kubernetes ConfigMap mounts present server.conf as a symlink to a regular file.
+  @Test
+  void symlinkToConfigFileLoadsOverrides(@TempDir Path directory) throws Exception {
+    Path target = Files.writeString(directory.resolve("target.conf"), "bind-port = 4841");
+    Path configFilePath = Files.createSymbolicLink(directory.resolve("server.conf"), target);
+
+    Config config = OpcUaDemoServer.loadConfiguration(configFilePath);
+
+    assertEquals(4841, config.getInt("bind-port"));
+  }
+
+  @Test
+  void unreadableConfigFileFailsInsteadOfUsingDefaults(@TempDir Path directory) throws Exception {
+    Path configFilePath = Files.writeString(directory.resolve("server.conf"), "bind-port = 4841");
+    Files.setPosixFilePermissions(configFilePath, PosixFilePermissions.fromString("-w-------"));
+    assumeFalse(Files.isReadable(configFilePath), "permissions are not enforced for this user");
+
+    IOException error =
+        assertThrows(IOException.class, () -> OpcUaDemoServer.loadConfiguration(configFilePath));
+
+    assertTrue(error.getMessage().contains("not readable"), error.getMessage());
   }
 }
