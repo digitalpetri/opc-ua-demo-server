@@ -69,24 +69,27 @@ Use a version tag when you need a stable server and configuration format:
 docker run --rm -it -p 4840:4840 digitalpetri/opc-ua-demo-server:1.0.3
 ```
 
+In order to have access to the `server.conf` file and security directories, you may want to mount a
+volume mapped to the container's `/app/data` directory:
+
+```bash
+docker run --rm -it -p 4840:4840 -v /tmp/opc-ua-demo-server-data:/app/data \
+  digitalpetri/opc-ua-demo-server:1.0.3
+```
+
 To build the Docker image yourself:
 
 ```bash
 docker build . -t opc-ua-demo-server
 ```
 
-Start the server:
+Start the server from the image you built:
 
 ```bash
 docker run --rm -it -p 4840:4840 opc-ua-demo-server
 ```
 
-In order to have access to the `server.conf` file and security directories, you may want to mount a
-volume mapped to the container's `/app/data` directory:
-
-```bash
-docker run --rm -it -p 4840:4840 -v /tmp/opc-ua-demo-server-data:/app/data opc-ua-demo-server
-```
+The volume mount above works the same way with a locally built image.
 
 ## Configuration
 
@@ -104,8 +107,8 @@ The server merges `server.conf` over its built-in defaults, so the file only nee
 want to change. Prefer a file that contains only your overrides:
 
 ```hocon
-bind-port = 4841
 endpoint-address-list = ["demo.example.com"]
+certificate-hostname-list = ["demo.example.com"]
 ```
 
 An override-only file keeps working when you upgrade, because new settings come from the built-in
@@ -117,6 +120,10 @@ server or image version, for example
 The copy on `main` can be ahead of the newest release. For example, it lists security policies
 that older releases don't support, and those releases fail at startup with
 `No enum constant ... SecurityPolicy`.
+
+The same applies to the full `server.conf` that the server writes on first run. Before you start an
+older version with a data directory that a newer version created, reduce `server.conf` to your
+overrides or replace it with the default configuration for the older version.
 
 ### Alias Names
 
