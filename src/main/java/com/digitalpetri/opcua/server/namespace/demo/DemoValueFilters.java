@@ -53,12 +53,8 @@ import org.eclipse.milo.opcua.stack.core.util.Tree;
 import org.jspecify.annotations.Nullable;
 
 /**
- * {@link AttributeFilter} implementations enforcing OPC UA value-write rules that Milo 1.2.0-RC3's
- * {@code AttributeWriter} does not enforce yet: {@code OptionSet} bit-mask merging (scalar, array,
- * and matrix), typed null rejection under {@code AllowNulls = false}, Variable limit Properties,
- * Structure DataType conformance, Enumeration, {@code MultiStateDiscrete}, and {@code
- * MultiStateValueDiscrete} membership, {@code NoSubDataTypes}, {@code SubtypeRestriction}, and
- * {@code DataTypeRefinement}.
+ * {@link AttributeFilter} implementations for the demo namespace. These complement Milo's write
+ * validation with rules for demo DataTypes, Variable Properties, and nested OptionSet fields.
  */
 public final class DemoValueFilters {
 
@@ -177,12 +173,11 @@ public final class DemoValueFilters {
    * Creates a filter accepting only Structure values whose DataType is {@code declaredDataTypeId}
    * or one of its subtypes, rejecting anything else with {@code Bad_TypeMismatch}.
    *
-   * <p>Milo 1.2.0-RC3's {@code AttributeWriter} only checks that a value is an {@link
-   * ExtensionObject}, so without this filter an encoded {@code Range} could be written to a {@code
-   * DemoRecord} variable. Scalar, 1-D array, and matrix values are checked element by element; a
-   * root null value is passed through so {@code AllowNulls} rules still apply.
+   * <p>Checks each scalar, array, or matrix element against the binary encoding IDs of the declared
+   * type and its subtypes. A root null value passes through so {@code AllowNulls} rules still
+   * apply.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param dataTypeTree supplies the server's current {@link DataTypeTree}. It is read on every
    *     write because fragments rebuild the tree after registering custom DataTypes.
    * @param declaredDataTypeId the variable's declared Structure DataType.
@@ -212,7 +207,7 @@ public final class DemoValueFilters {
    * Creates a filter enforcing Part 3 §8.40 {@code OptionSet} write validation and {@code
    * ValidBits}-masked merging on a scalar {@link DemoOptionSet} variable.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the resolved {@code Default Binary} encoding NodeId of {@link
    *     DemoOptionSet}.
    * @return a new {@link AttributeFilter}.
@@ -264,7 +259,7 @@ public final class DemoValueFilters {
    * Creates a filter enforcing Part 3 §8.40 {@code OptionSet} write validation and {@code
    * ValidBits}-masked merging on a one-dimensional {@link DemoOptionSet} array variable.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the resolved {@code Default Binary} encoding NodeId of {@link
    *     DemoOptionSet}.
    * @return a new {@link AttributeFilter}.
@@ -316,7 +311,7 @@ public final class DemoValueFilters {
    * Creates a filter enforcing Part 3 §8.40 {@code OptionSet} write validation and {@code
    * ValidBits}-masked merging on a multi-dimensional {@link DemoOptionSet} matrix variable.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the resolved {@code Default Binary} encoding NodeId of {@link
    *     DemoOptionSet}.
    * @return a new {@link AttributeFilter}.
@@ -378,7 +373,7 @@ public final class DemoValueFilters {
    * Creates a filter enforcing Part 3 §8.40 {@code OptionSet} write validation and merging on the
    * {@code Options} field of a scalar {@link StructWithOptionSet} variable.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the resolved {@code Default Binary} encoding NodeId of {@link
    *     StructWithOptionSet}.
    * @return a new {@link AttributeFilter}.
@@ -434,7 +429,7 @@ public final class DemoValueFilters {
    * Creates a filter enforcing Part 3 §8.40 {@code OptionSet} write validation and merging on the
    * {@code Options} field of each element in a {@link StructWithOptionSet} 1-D array variable.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the resolved {@code Default Binary} encoding NodeId of {@link
    *     StructWithOptionSet}.
    * @return a new {@link AttributeFilter}.
@@ -487,7 +482,7 @@ public final class DemoValueFilters {
    * Creates a filter enforcing Part 3 §8.40 {@code OptionSet} write validation and merging on the
    * {@code Options} field of each element in a {@link StructWithOptionSet} matrix variable.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the resolved {@code Default Binary} encoding NodeId of {@link
    *     StructWithOptionSet}.
    * @return a new {@link AttributeFilter}.
@@ -612,7 +607,7 @@ public final class DemoValueFilters {
    * binary {@link ExtensionObject} values whose encoding matches {@code expectedBinaryEncodingId}
    * exactly.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the exact allowed {@code Default Binary} encoding NodeId.
    * @return a new {@link AttributeFilter}.
    */
@@ -626,7 +621,7 @@ public final class DemoValueFilters {
    * NodeId belongs to {@code allowedBinaryEncodingIds} and whose body decodes cleanly with {@code
    * encodingContext}, rejecting all other values with {@code Bad_TypeMismatch}.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param allowedBinaryEncodingIds the permitted {@code Default Binary} encoding NodeIds.
    * @return a new {@link AttributeFilter}.
    */
@@ -652,7 +647,7 @@ public final class DemoValueFilters {
    * Creates a filter validating Part 8 {@code XYArrayItemType} writes as 1-D {@link XVType} arrays
    * whose {@code value} (Y coordinate) components fall within the node's {@code EURange}.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @return a new {@link AttributeFilter}.
    */
   public static AttributeFilter xyArrayEuRangeCheck(EncodingContext encodingContext) {
@@ -713,7 +708,7 @@ public final class DemoValueFilters {
    * {@code OptionalNote} is mandatory and bounded to {@code maxOptionalNoteBytes} UTF-8 bytes,
    * {@code DisabledFlag} must be absent, and {@code Reading} must hold a scalar {@code Double}.
    *
-   * @param encodingContext the server's static {@link EncodingContext}.
+   * @param encodingContext the {@link EncodingContext} for the variable's values.
    * @param expectedBinaryEncodingId the resolved {@code Default Binary} encoding NodeId of {@link
    *     RefinableStruct}.
    * @param maxOptionalNoteBytes the maximum UTF-8 byte length for {@code OptionalNote}.

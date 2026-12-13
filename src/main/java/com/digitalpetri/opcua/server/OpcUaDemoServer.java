@@ -13,8 +13,6 @@ import com.digitalpetri.opcua.server.gds.GdsRegistrationService;
 import com.digitalpetri.opcua.server.namespace.demo.DemoNamespace;
 import com.digitalpetri.opcua.server.namespace.test.DataTypeTestNamespace;
 import com.digitalpetri.opcua.server.objects.ServerConfigurationObject;
-import com.digitalpetri.opcua.server.reverse.ReverseConnectConfig;
-import com.digitalpetri.opcua.server.reverse.ReverseConnectTargetLogger;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigException;
 import com.typesafe.config.ConfigFactory;
@@ -150,9 +148,14 @@ public class OpcUaDemoServer extends AbstractLifecycle {
   OpcUaDemoServer(Path dataDirPath, Config config, OpcServerTransportFactory transportFactory)
       throws Exception {
 
-    // Parse and validate the reverse-connect section before any server construction so an invalid
-    // target fails fast with an error identifying the target index and field.
-    ReverseConnectConfig reverseConnectConfig = ReverseConnectConfig.fromConfig(config);
+    // Older default configurations included an empty target list.
+    String targetList = "reverse-connect.target-list";
+    if (config.hasPath(targetList) && !config.getList(targetList).isEmpty()) {
+      throw new ConfigException.BadValue(
+          targetList,
+          "Milo 1.2.0 removed Reverse Connect. Remove the targets and use client-initiated connections.");
+    }
+
     Optional<GdsRegistrationConfig> registrationConfig = GdsRegistrationConfig.fromConfig(config);
 
     Path securityDirPath = dataDirPath.resolve("security");
@@ -256,13 +259,6 @@ public class OpcUaDemoServer extends AbstractLifecycle {
 
       Set<EndpointConfig> endpointConfigs = createEndpointConfigs(config);
 
-      if (!reverseConnectConfig.targets().isEmpty()) {
-        // Cross-validate each target's endpoint-url against the endpoints this server actually
-        // configures, mirroring the SDK-side validation that runs later at server startup.
-        reverseConnectConfig.validateEndpointUrls(
-            endpointConfigs.stream().map(EndpointConfig::getEndpointUrl).toList());
-      }
-
       var serverConfigBuilder = OpcUaServerConfig.builder();
       serverConfigBuilder
           .setProductUri(PRODUCT_URI)
@@ -279,25 +275,11 @@ public class OpcUaDemoServer extends AbstractLifecycle {
           .setRoleMapper(new DemoRoleMapper())
           .setLimits(new DemoConfigLimits());
 
-      if (!reverseConnectConfig.targets().isEmpty()) {
-        serverConfigBuilder.setReverseConnectTargets(reverseConnectConfig.toTargets());
-      }
-
       server = new OpcUaServer(serverConfigBuilder.build(), transportFactory);
       registrationService =
           registrationConfig
               .map(c -> new GdsRegistrationService(server, c, dataDirPath))
               .orElse(null);
-
-      if (!reverseConnectConfig.targets().isEmpty()) {
-        // Initial targets do not emit onTargetAdded. Replay their snapshots before registering
-        // the listener so registration, scheduling, and attempt events are all logged.
-        var reverseConnectTargetLogger = new ReverseConnectTargetLogger();
-        server
-            .getReverseConnectTargetSnapshots()
-            .forEach(reverseConnectTargetLogger::onTargetAdded);
-        server.addReverseConnectTargetListener(reverseConnectTargetLogger);
-      }
 
       server.getNamespaceTable().set(2, DemoNamespace.NAMESPACE_URI);
 
@@ -314,7 +296,7 @@ public class OpcUaDemoServer extends AbstractLifecycle {
 
       if (valuesEnabled || constraintsEnabled) {
         server.getNamespaceTable().set(3, DataTypeTestNamespace.NAMESPACE_URI);
-        server.addLifecycleParticipant(DataTypeTestNamespace.create(server));
+        server.addLifecycleParticipant(new DataTypeTestNamespace(server));
       }
 
       var demoNamespace = new DemoNamespace(server, config);
@@ -420,7 +402,7 @@ public class OpcUaDemoServer extends AbstractLifecycle {
 
   @Override
   protected void onShutdown() {
-    // OpcUaServer.shutdown() stops reverse-connect activity, unbinds transports, closes sessions,
+    // OpcUaServer.shutdown() unbinds transports, closes sessions,
     // then stops the participants in reverse registration order while the standard address space
     // is still in place.
     try {

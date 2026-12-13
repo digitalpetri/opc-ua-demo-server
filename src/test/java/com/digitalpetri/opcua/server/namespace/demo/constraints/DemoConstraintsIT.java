@@ -15,6 +15,7 @@ import com.digitalpetri.opcua.server.namespace.demo.DemoValueFilters;
 import com.digitalpetri.opcua.server.namespace.demo.types.NestedNode;
 import com.digitalpetri.opcua.server.namespace.demo.types.NullableFieldsStruct;
 import com.digitalpetri.opcua.server.namespace.demo.types.RefinableStruct;
+import com.digitalpetri.opcua.server.namespace.test.DataTypeTestNamespace;
 import com.digitalpetri.opcua.test.types.ConcreteTestType;
 import com.digitalpetri.opcua.test.types.ConcreteTestTypeEx;
 import com.digitalpetri.opcua.test.types.UnionOfScalar;
@@ -85,7 +86,7 @@ class DemoConstraintsIT {
     NamespaceTable nsTable = server.getServer().getNamespaceTable();
     demoNsIndex = nsTable.getIndex(DemoNamespace.NAMESPACE_URI);
     assertNotNull(demoNsIndex);
-    encodingContext = server.getServer().getStaticEncodingContext();
+    encodingContext = DataTypeTestNamespace.createDemoEncodingContext(server.getServer());
   }
 
   @AfterAll

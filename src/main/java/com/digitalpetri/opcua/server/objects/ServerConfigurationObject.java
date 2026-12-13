@@ -177,8 +177,7 @@ public class ServerConfigurationObject extends AbstractLifecycle {
     }
 
     // OPC 10000-12 Annex D: this demo provides current data and live Alarms & Conditions. RCP is
-    // for Client/ClientAndServer applications that accept Server-initiated reverse connections;
-    // this pure Server only initiates its configured outbound targets.
+    // for Client/ClientAndServer applications that accept Server-initiated reverse connections.
     serverConfigurationTypeNode.setServerCapabilities(
         DemoServerCapabilities.VALUES.toArray(String[]::new));
     serverConfigurationTypeNode.setSupportedPrivateKeyFormats(new String[] {"PEM", "PFX"});

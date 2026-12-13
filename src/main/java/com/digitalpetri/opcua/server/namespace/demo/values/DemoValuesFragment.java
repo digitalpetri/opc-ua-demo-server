@@ -20,6 +20,7 @@ import com.digitalpetri.opcua.server.namespace.demo.types.DemoRecord;
 import com.digitalpetri.opcua.server.namespace.demo.types.DemoTypesFragment;
 import com.digitalpetri.opcua.server.namespace.demo.types.NullableFieldsStruct;
 import com.digitalpetri.opcua.server.namespace.demo.types.StructWithOptionSet;
+import com.digitalpetri.opcua.server.namespace.test.DataTypeTestNamespace;
 import com.digitalpetri.opcua.test.DataTypeTestNodeIds;
 import com.digitalpetri.opcua.test.types.ConcreteTestType;
 import com.digitalpetri.opcua.test.types.ConcreteTestTypeEx;
@@ -276,7 +277,7 @@ public final class DemoValuesFragment extends DemoAddressSpaceFragment {
 
   private void addNodes() {
     NamespaceTable nsTable = getServer().getNamespaceTable();
-    EncodingContext encodingContext = getServer().getStaticEncodingContext();
+    EncodingContext encodingContext = DataTypeTestNamespace.createDemoEncodingContext(getServer());
 
     UaFolderNode valuesFolder =
         addFolder(
@@ -1452,8 +1453,8 @@ public final class DemoValuesFragment extends DemoAddressSpaceFragment {
   }
 
   /**
-   * Adds scalar, 1-D array, and 2-D matrix variables of a Structure DataType without checking the
-   * DataType of written values beyond Milo's {@link ExtensionObject} check.
+   * Adds scalar, 1-D array, and 2-D matrix variables of a Structure DataType without adding the
+   * demo namespace's Structure type filter.
    */
   private List<UaVariableNode> addUncheckedStructureArities(
       ArityFolders folders,
@@ -1505,7 +1506,7 @@ public final class DemoValuesFragment extends DemoAddressSpaceFragment {
     node.getFilterChain()
         .addLast(
             DemoValueFilters.structureTypeCheck(
-                getServer().getStaticEncodingContext(), getServer()::getDataTypeTree, dataTypeId));
+                getServer().getEncodingContext(), getServer()::getDataTypeTree, dataTypeId));
   }
 
   // endregion
