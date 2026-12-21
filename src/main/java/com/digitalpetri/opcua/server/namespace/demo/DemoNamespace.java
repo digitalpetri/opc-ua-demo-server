@@ -1,6 +1,7 @@
 package com.digitalpetri.opcua.server.namespace.demo;
 
 import com.digitalpetri.opcua.server.namespace.demo.alarms.AlarmNodesFragment;
+import com.digitalpetri.opcua.server.namespace.demo.alarms.AlarmProfile;
 import com.digitalpetri.opcua.server.namespace.demo.constraints.DemoConstraintsFragment;
 import com.digitalpetri.opcua.server.namespace.demo.ctt.CttNodes;
 import com.digitalpetri.opcua.server.namespace.demo.debug.DebugNodesFragment;
@@ -30,11 +31,15 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.IdType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class DemoNamespace extends AddressSpaceComposite implements Namespace, Lifecycle {
 
   public static final String NAMESPACE_URI =
       "urn:opc:eclipse:milo:opc-ua-demo-server:namespace:demo";
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(DemoNamespace.class);
 
   private final LifecycleManager lifecycleManager = new LifecycleManager();
 
@@ -68,12 +73,26 @@ public class DemoNamespace extends AddressSpaceComposite implements Namespace, L
     lifecycleManager.addLifecycle(demoFragment);
 
     boolean alarmsEnabled = config.getBoolean("address-space.alarms.enabled");
+    boolean cttEnabled = config.getBoolean("address-space.ctt.enabled");
+    boolean cttAlarms =
+        cttEnabled && config.getBoolean("address-space.ctt.alarms-and-conditions.enabled");
+
+    String driver = "off";
     if (alarmsEnabled) {
+      AlarmProfile profile = AlarmProfile.from(config);
+      driver = profile.configName();
       Duration tickInterval = config.getDuration("address-space.alarms.tick-interval");
-      lifecycleManager.addLifecycle(new AlarmNodesFragment(server, this, tickInterval));
+      lifecycleManager.addLifecycle(new AlarmNodesFragment(server, this, tickInterval, profile));
     }
 
-    boolean cttEnabled = config.getBoolean("address-space.ctt.enabled");
+    LOGGER.info("Alarm producers: Demo/Alarms/Plant={}, CTT={}", driver, cttAlarms);
+    if (alarmsEnabled && cttAlarms) {
+      LOGGER.warn(
+          "Both the demo plant and CTT alarm fixtures publish to Server. Older copied "
+              + "configurations enable both. For the plant alone set "
+              + "address-space.ctt.alarms-and-conditions.enabled = false");
+    }
+
     if (cttEnabled) {
       var cttNodes = new CttNodes(server, this);
       register(cttNodes);

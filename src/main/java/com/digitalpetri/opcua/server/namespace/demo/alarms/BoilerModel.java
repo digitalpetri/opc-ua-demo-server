@@ -5,6 +5,7 @@ import static com.digitalpetri.opcua.server.namespace.demo.alarms.AlarmNodeFacto
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 
 import java.util.List;
+import java.util.Objects;
 import org.eclipse.milo.opcua.sdk.core.CefactEngineeringUnits;
 import org.eclipse.milo.opcua.sdk.server.conditions.Condition;
 import org.eclipse.milo.opcua.sdk.server.conditions.ExclusiveDeviationAlarm;
@@ -18,6 +19,7 @@ import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Boiler B-100: a fired steam boiler whose firing cycle repeatedly drives drum level, steam
@@ -66,6 +68,7 @@ final class BoilerModel implements EquipmentModel {
   private final UaVariableNode pilotFlame;
   private final UaVariableNode pilotFlameNormalState;
   private final UaVariableNode simulationEnabled;
+  private final @Nullable UaVariableNode feedAvailable;
 
   private final NonExclusiveLevelAlarm drumLevelAlarm;
   private final ExclusiveLevelAlarm steamPressureAlarm;
@@ -79,6 +82,8 @@ final class BoilerModel implements EquipmentModel {
 
     UaObjectNode node = factory.equipmentNode(areaNode, NAME);
     NodeId id = node.getNodeId();
+
+    feedAvailable = factory.exercise() ? null : factory.booleanVariable(id, "FeedAvailable", true);
 
     drumLevel =
         factory.analogVariable(
@@ -94,7 +99,7 @@ final class BoilerModel implements EquipmentModel {
             new Range(0.0, 400.0),
             DEFAULT_TEMPERATURE_SETPOINT);
     temperatureSetpoint =
-        factory.writableAnalogVariable(
+        factory.setpointVariable(
             id,
             TEMPERATURE_SETPOINT,
             CefactEngineeringUnits.CODE_CEL,
@@ -102,26 +107,31 @@ final class BoilerModel implements EquipmentModel {
             DEFAULT_TEMPERATURE_SETPOINT);
     pilotFlame = factory.booleanVariable(id, PILOT_FLAME, true);
     pilotFlameNormalState = factory.booleanVariable(id, PILOT_FLAME_NORMAL_STATE, true);
-    simulationEnabled = factory.writableBooleanVariable(id, SIMULATION_ENABLED, true);
+    simulationEnabled = factory.exerciseSwitch(id, SIMULATION_ENABLED, true);
 
     drumLevelAlarm =
         NonExclusiveLevelAlarm.create(
             factory.nodeContext(),
-            builder ->
-                factory
-                    .condition(
-                        builder,
-                        node,
-                        DRUM_LEVEL_ALARM,
-                        "Drum Level",
-                        drumLevel.getNodeId(),
-                        ConditionClass.PROCESS,
-                        500)
-                    .highHighLimit(90.0, ushort(700))
-                    .highLimit(80.0, ushort(500))
-                    .lowLimit(20.0, ushort(500))
-                    .lowLowLimit(10.0, ushort(900))
-                    .withConfirm());
+            builder -> {
+              if (!factory.exercise()) {
+                builder.lowDeadband(2.0);
+              }
+
+              factory
+                  .condition(
+                      builder,
+                      node,
+                      DRUM_LEVEL_ALARM,
+                      "Drum Level",
+                      drumLevel.getNodeId(),
+                      ConditionClass.PROCESS,
+                      500)
+                  .highHighLimit(90.0, ushort(700))
+                  .highLimit(80.0, ushort(500))
+                  .lowLimit(20.0, ushort(500))
+                  .lowLowLimit(10.0, ushort(900))
+                  .withConfirm();
+            });
 
     steamPressureAlarm =
         ExclusiveLevelAlarm.create(
@@ -172,11 +182,35 @@ final class BoilerModel implements EquipmentModel {
                         ConditionClass.PROCESS,
                         800)
                     .normalState(pilotFlameNormalState.getNodeId()));
+
+    factory.configureActions(drumLevelAlarm, "Check feed availability and restore drum inventory.");
+    factory.configureActions(steamPressureAlarm, "Check firing rate and steam demand.");
+    factory.configureActions(
+        outletTemperatureAlarm, "Check firing and outlet temperature control.");
+    factory.configureActions(
+        pilotFlameAlarm, "Check pilot flame feedback and the burner interlock.");
   }
 
   @Override
   public List<Condition> conditions() {
     return List.of(drumLevelAlarm, steamPressureAlarm, outletTemperatureAlarm, pilotFlameAlarm);
+  }
+
+  @Override
+  public void publish(PlantSimulation.Sample sample) {
+    factory.setValue(simulationEnabled, Variant.ofBoolean(!sample.paused()));
+    factory.setValue(Objects.requireNonNull(feedAvailable), Variant.ofBoolean(sample.running()));
+    factory.setValue(drumLevel, Variant.ofDouble(sample.drum()));
+    factory.setValue(steamPressure, Variant.ofDouble(sample.pressure()));
+    factory.setValue(outletTemperature, Variant.ofDouble(sample.outletTemperature()));
+  }
+
+  @Override
+  public void evaluate(PlantSimulation.Sample sample) {
+    drumLevelAlarm.evaluate(sample.drum());
+    steamPressureAlarm.evaluate(sample.pressure());
+    outletTemperatureAlarm.evaluate(sample.outletTemperature() - DEFAULT_TEMPERATURE_SETPOINT);
+    pilotFlameAlarm.evaluate(true, true);
   }
 
   @Override

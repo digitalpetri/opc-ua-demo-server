@@ -580,7 +580,12 @@ class AlarmNodesIT {
   void omitsThePlantWhenDisabled(@TempDir Path tempDir) throws Exception {
     withServer(
         tempDir,
-        ConfigFactory.parseMap(Map.of("address-space.alarms.enabled", false)),
+        ConfigFactory.parseMap(
+            Map.of(
+                "address-space.alarms.enabled",
+                false,
+                "address-space.alarms.profile",
+                "ignored-when-disabled")),
         server -> {
           assertTrue(
               server
@@ -646,6 +651,8 @@ class AlarmNodesIT {
         Map.of(
             "address-space.alarms.enabled",
             true,
+            "address-space.alarms.profile",
+            "exercise",
             "address-space.alarms.tick-interval",
             TICK_INTERVAL));
   }

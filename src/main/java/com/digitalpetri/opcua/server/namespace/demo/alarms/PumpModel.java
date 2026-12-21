@@ -6,11 +6,11 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import org.eclipse.milo.opcua.sdk.core.CefactEngineeringUnits;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.conditions.Condition;
 import org.eclipse.milo.opcua.sdk.server.conditions.ConditionBranch;
-import org.eclipse.milo.opcua.sdk.server.conditions.ConditionMethodInterceptor;
 import org.eclipse.milo.opcua.sdk.server.conditions.DiscreteAlarm;
 import org.eclipse.milo.opcua.sdk.server.conditions.ExclusiveLevelAlarm;
 import org.eclipse.milo.opcua.sdk.server.conditions.ExclusiveRateOfChangeAlarm;
@@ -113,6 +113,7 @@ final class PumpModel implements EquipmentModel {
   private final UaVariableNode commandedState;
   private final UaVariableNode ackLog;
   private final UaVariableNode simulationEnabled;
+  private final @Nullable UaVariableNode load;
 
   private final ExclusiveLevelAlarm bearingTemperatureAlarm;
   private final NonExclusiveLevelAlarm vibrationAlarm;
@@ -132,6 +133,12 @@ final class PumpModel implements EquipmentModel {
     UaObjectNode node = factory.equipmentNode(areaNode, NAME);
     NodeId id = node.getNodeId();
 
+    load =
+        factory.exercise()
+            ? null
+            : factory.analogVariable(
+                id, "Load", CefactEngineeringUnits.CODE_P1, new Range(0.0, 100.0), 50.0);
+
     bearingTemperature =
         factory.analogVariable(
             id, BEARING_TEMPERATURE, CefactEngineeringUnits.CODE_CEL, new Range(0.0, 150.0), 45.0);
@@ -146,12 +153,12 @@ final class PumpModel implements EquipmentModel {
             new Range(0.0, 200.0),
             WINDING_AMBIENT);
     overloadTrip = factory.booleanVariable(id, OVERLOAD_TRIP, false);
-    resetTrip = factory.writableBooleanVariable(id, RESET_TRIP, false);
-    forceTrip = factory.writableBooleanVariable(id, FORCE_TRIP, false);
+    resetTrip = factory.controlVariable(id, RESET_TRIP, PlantSimulation::resetTrip);
+    forceTrip = factory.controlVariable(id, FORCE_TRIP, PlantSimulation::forceTrip);
     runningState = factory.booleanVariable(id, RUNNING_STATE, false);
-    commandedState = factory.writableBooleanVariable(id, COMMANDED_STATE, true);
+    commandedState = factory.exerciseSwitch(id, COMMANDED_STATE, true);
     ackLog = factory.stringVariable(id, ACK_LOG, "");
-    simulationEnabled = factory.writableBooleanVariable(id, SIMULATION_ENABLED, true);
+    simulationEnabled = factory.exerciseSwitch(id, SIMULATION_ENABLED, true);
 
     bearingTemperatureAlarm =
         ExclusiveLevelAlarm.create(
@@ -174,19 +181,24 @@ final class PumpModel implements EquipmentModel {
     vibrationAlarm =
         NonExclusiveLevelAlarm.create(
             factory.nodeContext(),
-            builder ->
-                factory
-                    .condition(
-                        builder,
-                        node,
-                        VIBRATION_ALARM,
-                        "Vibration",
-                        vibration.getNodeId(),
-                        ConditionClass.MAINTENANCE,
-                        500)
-                    .highLimit(4.5, ushort(500))
-                    .highHighLimit(7.1, ushort(800))
-                    .withShelving(Duration.ofMinutes(30)));
+            builder -> {
+              if (!factory.exercise()) {
+                builder.highDeadband(0.3);
+              }
+
+              factory
+                  .condition(
+                      builder,
+                      node,
+                      VIBRATION_ALARM,
+                      "Vibration",
+                      vibration.getNodeId(),
+                      ConditionClass.MAINTENANCE,
+                      500)
+                  .highLimit(4.5, ushort(500))
+                  .highHighLimit(7.1, ushort(800))
+                  .withShelving(Duration.ofMinutes(30));
+            });
 
     windingTemperatureAlarm =
         ExclusiveRateOfChangeAlarm.create(
@@ -219,8 +231,6 @@ final class PumpModel implements EquipmentModel {
                         800)
                     .withConfirm());
 
-    overloadTripAlarm.setInterceptor(new AckLogInterceptor());
-
     commandedStateAlarm =
         DiscreteAlarm.create(
             factory.nodeContext(),
@@ -233,6 +243,16 @@ final class PumpModel implements EquipmentModel {
                     runningState.getNodeId(),
                     ConditionClass.SYSTEM,
                     400));
+
+    factory.configureActions(
+        bearingTemperatureAlarm, "Check bearing lubrication and pump loading.");
+    factory.configureActions(vibrationAlarm, "Reduce pump load and check vibration.");
+    factory.configureActions(windingTemperatureAlarm, "Check motor cooling and load.");
+    factory.configureActions(
+        overloadTripAlarm,
+        "Check the overload, reset the trip and restore feed.",
+        new AckLogInterceptor());
+    factory.configureActions(commandedStateAlarm, "Check the motor starter and running feedback.");
   }
 
   @Override
@@ -243,6 +263,27 @@ final class PumpModel implements EquipmentModel {
         windingTemperatureAlarm,
         overloadTripAlarm,
         commandedStateAlarm);
+  }
+
+  @Override
+  public void publish(PlantSimulation.Sample sample) {
+    factory.setValue(simulationEnabled, Variant.ofBoolean(!sample.paused()));
+    factory.setValue(Objects.requireNonNull(load), Variant.ofDouble(sample.load()));
+    factory.setValue(commandedState, Variant.ofBoolean(sample.commanded()));
+    factory.setValue(runningState, Variant.ofBoolean(sample.running()));
+    factory.setValue(overloadTrip, Variant.ofBoolean(sample.tripped()));
+    factory.setValue(vibration, Variant.ofDouble(sample.vibration()));
+    factory.setValue(bearingTemperature, Variant.ofDouble(sample.bearingTemperature()));
+    factory.setValue(windingTemperature, Variant.ofDouble(sample.winding()));
+  }
+
+  @Override
+  public void evaluate(PlantSimulation.Sample sample) {
+    overloadTripAlarm.setActive(sample.tripped());
+    vibrationAlarm.evaluate(sample.vibration());
+    bearingTemperatureAlarm.evaluate(sample.bearingTemperature());
+    windingTemperatureAlarm.evaluate(sample.windingRate());
+    commandedStateAlarm.setActive(!sample.starting() && sample.commanded() != sample.running());
   }
 
   @Override
@@ -362,7 +403,10 @@ final class PumpModel implements EquipmentModel {
    * Appends the acknowledging or confirming client's user id to the pump's AckLog Variable, then
    * lets the SDK apply its default semantics. A real system would write an audit trail here.
    */
-  private class AckLogInterceptor implements ConditionMethodInterceptor {
+  private class AckLogInterceptor extends AlarmNodeFactory.OperatorActions {
+    AckLogInterceptor() {
+      super(factory.profile());
+    }
 
     @Override
     @NullMarked

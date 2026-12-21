@@ -125,6 +125,58 @@ The same applies to the full `server.conf` that the server writes on first run. 
 older version with a data directory that a newer version created, reduce `server.conf` to your
 overrides or replace it with the default configuration for the older version.
 
+### Alarms and Conditions
+
+Subscribe to events on `Demo/Alarms/Plant` and call `ConditionRefresh` on
+`ConditionType` for the subscription. Subscribe to `PowerHouse`, `TankFarm`, or one
+machine to narrow the scope. `Server` sees all enabled event producers.
+
+Choose a plant profile in `server.conf` and restart. For a slow, repeatable demo use
+
+```hocon
+address-space.alarms.profile = "tour"
+address-space.ctt.alarms-and-conditions.enabled = false
+```
+
+| Profile | What to expect |
+| --- | --- |
+| `exercise` (current default) | Independent equipment cycles drive all 15 Conditions. Existing writable setpoints, commands and per-machine switches stay available. |
+| `tour` | Pump vibration and tank level each go High and return to normal, one change every 45 simulated seconds. Visitors can act on alarms. They cannot stop the cycle or disable Conditions. |
+| `manual` | A healthy plant waits for an operator. All sessions, including anonymous ones, share control. Use a dedicated instance for a lab. |
+
+In `tour` and `manual`, read `Scenario`, `Phase`, `ElapsedSeconds`, `Paused` and
+`NextAction` on `Demo/Alarms/Simulation`. One tick advances one simulated second.
+The default `address-space.alarms.tick-interval` is one second.
+
+To try a manual exercise, set the profile to `manual` and restart.
+
+1. Call `Simulation.Start("TankFill")`. Watch `TankFarm/TK-200/Level` rise through
+   High at 30 seconds and HighHigh at 60. Acknowledge at HighHigh.
+2. At `Holding`, write `TankFarm/PLC-01/ForceCommsLoss = true`. Refresh the tank
+   alarms. The level alarm stays active and acknowledged with bad quality.
+3. Clear the force and wait for `Holding`. Call `Simulation.Recover()`. The retreat
+   to High needs a new acknowledgement. Let level return to normal and refresh
+   to see the outstanding work.
+
+Other exact `Start` arguments are `Vibration`, `FeedLoss`, `SensorFault` and `Tour`.
+For `FeedLoss`, write `PowerHouse/P-101/ResetTrip = true` before recovery.
+`Simulation.SetPaused(true)` freezes process time. Shelving timers still use real time.
+Recovery preserves operator work. See the [alarm simulation guide](docs/design/alarm-simulation.md)
+for all controls, timing, quality changes and retained states.
+
+#### Upgrading
+
+This release defaults to `exercise`. The next release will default
+to `tour` when the profile is omitted. Pin `address-space.alarms.profile = "exercise"`
+for scripts that depend on the existing timing or writes. A full configuration copied
+by this release already pins it. The server leaves existing files unchanged.
+
+CTT alarm fixtures now require explicit opt-in. Older full configuration files can still
+enable them. Set the CTT alarm switch above to false to remove their rapid events
+while keeping other CTT nodes. For focused CTT alarm tests, set `address-space.alarms.enabled`
+to false and enable both `address-space.ctt.enabled` and
+`address-space.ctt.alarms-and-conditions.enabled`.
+
 ### Alias Names
 
 OPC UA Part 17 Alias Names support is enabled by default. The server publishes two categories under

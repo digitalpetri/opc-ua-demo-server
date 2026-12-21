@@ -68,10 +68,10 @@ final class PlcModel implements EquipmentModel {
     NodeId id = node.getNodeId();
 
     commsHealthy = factory.booleanVariable(id, COMMS_HEALTHY, true);
-    forceCommsLoss = factory.writableBooleanVariable(id, FORCE_COMMS_LOSS, false);
+    forceCommsLoss = factory.controlVariable(id, FORCE_COMMS_LOSS, PlantSimulation::forceCommsLoss);
     cpuHealthy = factory.booleanVariable(id, CPU_HEALTHY, true);
     healthyNormalState = factory.booleanVariable(id, HEALTHY_NORMAL_STATE, true);
-    simulationEnabled = factory.writableBooleanVariable(id, SIMULATION_ENABLED, true);
+    simulationEnabled = factory.exerciseSwitch(id, SIMULATION_ENABLED, true);
 
     commsAlarm =
         SystemOffNormalAlarm.create(
@@ -102,11 +102,28 @@ final class PlcModel implements EquipmentModel {
                         ConditionClass.SYSTEM,
                         800)
                     .normalState(healthyNormalState.getNodeId()));
+
+    factory.configureActions(
+        commsAlarm, "Restore PLC-01 communication and verify tank measurements.");
+    factory.configureActions(cpuAlarm, "Check PLC-01 diagnostics.");
   }
 
   @Override
   public List<Condition> conditions() {
     return List.of(commsAlarm, cpuAlarm);
+  }
+
+  @Override
+  public void publish(PlantSimulation.Sample sample) {
+    factory.setValue(simulationEnabled, Variant.ofBoolean(!sample.paused()));
+    factory.setValue(forceCommsLoss, Variant.ofBoolean(sample.offline()));
+    factory.setValue(commsHealthy, Variant.ofBoolean(!sample.offline()));
+  }
+
+  @Override
+  public void evaluate(PlantSimulation.Sample sample) {
+    commsAlarm.evaluate(!sample.offline(), true);
+    cpuAlarm.evaluate(true, true);
   }
 
   @Override

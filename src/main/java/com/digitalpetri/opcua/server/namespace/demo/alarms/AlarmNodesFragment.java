@@ -23,6 +23,7 @@ import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
@@ -61,6 +62,8 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
 
   private final DemoNamespace namespace;
   private final Duration tickInterval;
+  private final AlarmProfile profile;
+  private @Nullable SimulationNodes simulation;
 
   private final List<EquipmentModel> models = new ArrayList<>();
 
@@ -73,7 +76,14 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
   private long tick;
 
   public AlarmNodesFragment(OpcUaServer server, DemoNamespace namespace, Duration tickInterval) {
+    this(server, namespace, tickInterval, AlarmProfile.EXERCISE);
+  }
+
+  public AlarmNodesFragment(
+      OpcUaServer server, DemoNamespace namespace, Duration tickInterval, AlarmProfile profile) {
     super(server, namespace);
+
+    this.profile = profile;
 
     if (tickInterval.isZero() || tickInterval.isNegative()) {
       throw new IllegalArgumentException("alarm tick interval must be positive: " + tickInterval);
@@ -94,11 +104,16 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
   }
 
   private void startPlant() {
+    tickLock.lock();
     try {
       buildPlant();
 
       conditions().forEach(getServer().getConditionManager()::register);
 
+      if (simulation != null) {
+        // A first refresh must see sample zero, including the tour's vibration alarm.
+        simulation.publish();
+      }
       running = true;
 
       // The scheduler only dispatches: a tick evaluates fifteen conditions and fans their events
@@ -116,6 +131,8 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
                   TimeUnit.NANOSECONDS);
     } catch (UaException e) {
       throw new IllegalStateException("failed to create the Demo/Alarms plant", e);
+    } finally {
+      tickLock.unlock();
     }
   }
 
@@ -144,6 +161,7 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
 
       conditions().forEach(getServer().getConditionManager()::unregister);
       models.clear();
+      simulation = null;
     } finally {
       tickLock.unlock();
     }
@@ -177,7 +195,9 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
             namespace.getDemoFolder().getNodeId().expanded(),
             Direction.INVERSE));
 
-    var factory = new AlarmNodeFactory(getNodeContext(), namespace.getNamespaceIndex());
+    var factory =
+        new AlarmNodeFactory(
+            getNodeContext(), namespace.getNamespaceIndex(), profile, this::execute);
 
     // The Plant hangs off the Alarms folder in the browse tree and off the Server Object in the
     // notifier hierarchy, so its two parent References point at different Nodes. Areas below it
@@ -198,6 +218,10 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
     var tank = new TankModel(factory, tankFarm);
     models.add(tank);
     models.add(new PlcModel(factory, tankFarm, tank));
+
+    if (!factory.exercise()) {
+      simulation = new SimulationNodes(factory, alarmsFolder.getNodeId(), models, this::execute);
+    }
 
     // HasCondition is not hierarchical, so Condition wiring alone leaves the alarm Nodes with no
     // parent in a client's browse tree. Making each one a component of the equipment it reports
@@ -278,6 +302,18 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
                 .removeReferences(reference, getServer().getNamespaceTable()));
   }
 
+  private void execute(SimulationNodes.Command command) throws UaException {
+    tickLock.lock();
+    try {
+      if (!running || simulation == null) {
+        throw new UaException(StatusCodes.Bad_Shutdown);
+      }
+      simulation.execute(command);
+    } finally {
+      tickLock.unlock();
+    }
+  }
+
   private void advanceSafely() {
     // A scheduled task never runs concurrently with itself, but the executor tasks it dispatches
     // do, so skip this tick if one is still in flight rather than letting ticks queue up behind
@@ -294,9 +330,13 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
         return;
       }
 
-      long current = tick++;
-      for (EquipmentModel model : models) {
-        model.tick(current);
+      if (simulation != null) {
+        simulation.advance();
+      } else {
+        long current = tick++;
+        for (EquipmentModel model : models) {
+          model.tick(current);
+        }
       }
     } catch (RuntimeException e) {
       // A failing model must not kill the scheduled task and freeze the whole plant.

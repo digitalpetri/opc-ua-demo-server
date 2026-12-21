@@ -11,7 +11,10 @@ import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.Reference.Direction;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
+import org.eclipse.milo.opcua.sdk.server.conditions.Condition;
 import org.eclipse.milo.opcua.sdk.server.conditions.ConditionBuilder;
+import org.eclipse.milo.opcua.sdk.server.conditions.ConditionMethodInterceptor;
+import org.eclipse.milo.opcua.sdk.server.methods.AbstractMethodInvocationHandler.InvocationContext;
 import org.eclipse.milo.opcua.sdk.server.model.variables.AnalogItemTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
@@ -24,6 +27,7 @@ import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.InstantiationReques
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -33,6 +37,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.structured.EUInformation;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
@@ -51,9 +56,57 @@ final class AlarmNodeFactory {
   private final UaNodeContext nodeContext;
   private final UShort namespaceIndex;
 
-  AlarmNodeFactory(UaNodeContext nodeContext, UShort namespaceIndex) {
+  private final AlarmProfile profile;
+  private final OperatorActions defaultActions;
+  private final SimulationNodes.CommandHandler commands;
+
+  AlarmNodeFactory(
+      UaNodeContext nodeContext,
+      UShort namespaceIndex,
+      AlarmProfile profile,
+      SimulationNodes.CommandHandler commands) {
+    this.profile = profile;
+    this.defaultActions = new OperatorActions(profile);
+    this.commands = commands;
     this.nodeContext = nodeContext;
     this.namespaceIndex = namespaceIndex;
+  }
+
+  boolean exercise() {
+    return profile == AlarmProfile.EXERCISE;
+  }
+
+  void configureActions(Condition alarm, String response) {
+    configureActions(alarm, response, defaultActions);
+  }
+
+  /** Milo provides one interceptor per Condition and owns the changing event Message. */
+  void configureActions(Condition alarm, String response, OperatorActions actions) {
+    if (!exercise()) {
+      alarm.getNode().setDescription(LocalizedText.english(response));
+    }
+    alarm.setInterceptor(actions);
+  }
+
+  /** Called under Milo's Condition lock. Never acquire the simulation lock here. */
+  static class OperatorActions implements ConditionMethodInterceptor {
+    private final AlarmProfile profile;
+
+    OperatorActions(AlarmProfile profile) {
+      this.profile = profile;
+    }
+
+    @Override
+    public Outcome onDisable(InvocationContext context) throws UaException {
+      if (profile == AlarmProfile.TOUR) {
+        throw new UaException(StatusCodes.Bad_UserAccessDenied);
+      }
+      return Outcome.PROCEED;
+    }
+  }
+
+  AlarmProfile profile() {
+    return profile;
   }
 
   UaNodeContext nodeContext() {
@@ -202,7 +255,7 @@ final class AlarmNodeFactory {
   }
 
   /**
-   * Create a writable AnalogItemType Variable whose writes are range-checked against its EURange.
+   * Create a setpoint. Only the exercise profile accepts writes, checked against the EURange.
    *
    * @param parentNodeId the {@link NodeId} of the parent Node.
    * @param name the BrowseName and DisplayName of the new Node.
@@ -212,7 +265,7 @@ final class AlarmNodeFactory {
    * @return the created {@link AnalogItemTypeNode}.
    * @throws UaException if instantiating the Node fails.
    */
-  AnalogItemTypeNode writableAnalogVariable(
+  AnalogItemTypeNode setpointVariable(
       NodeId parentNodeId,
       String name,
       EUInformation engineeringUnits,
@@ -220,7 +273,7 @@ final class AlarmNodeFactory {
       double initialValue)
       throws UaException {
 
-    return analogVariable(parentNodeId, name, engineeringUnits, euRange, initialValue, true);
+    return analogVariable(parentNodeId, name, engineeringUnits, euRange, initialValue, exercise());
   }
 
   private AnalogItemTypeNode analogVariable(
@@ -278,21 +331,20 @@ final class AlarmNodeFactory {
    * @return the created {@link UaVariableNode}.
    */
   UaVariableNode booleanVariable(NodeId parentNodeId, String name, boolean initialValue) {
-    return scalarVariable(
-        parentNodeId, name, NodeIds.Boolean, Variant.ofBoolean(initialValue), false);
+    return variable(parentNodeId, name, NodeIds.Boolean, Variant.ofBoolean(initialValue), false);
   }
 
   /**
-   * Create a writable Boolean Variable, for operator inputs such as resets and mode switches.
+   * Create a switch that only the exercise profile lets the client override.
    *
    * @param parentNodeId the {@link NodeId} of the parent Node.
    * @param name the BrowseName and DisplayName of the new Node.
    * @param initialValue the initial value.
    * @return the created {@link UaVariableNode}.
    */
-  UaVariableNode writableBooleanVariable(NodeId parentNodeId, String name, boolean initialValue) {
-    return scalarVariable(
-        parentNodeId, name, NodeIds.Boolean, Variant.ofBoolean(initialValue), true);
+  UaVariableNode exerciseSwitch(NodeId parentNodeId, String name, boolean initialValue) {
+    return variable(
+        parentNodeId, name, NodeIds.Boolean, Variant.ofBoolean(initialValue), exercise());
   }
 
   /**
@@ -304,28 +356,45 @@ final class AlarmNodeFactory {
    * @return the created {@link UaVariableNode}.
    */
   UaVariableNode stringVariable(NodeId parentNodeId, String name, String initialValue) {
-    return scalarVariable(
-        parentNodeId, name, NodeIds.String, Variant.ofString(initialValue), false);
+    return variable(parentNodeId, name, NodeIds.String, Variant.ofString(initialValue), false);
   }
 
-  private UaVariableNode scalarVariable(
+  /** Manual writes are commands. Exercise samples stored values on its next tick. */
+  UaVariableNode controlVariable(NodeId parent, String name, SimulationNodes.Control control) {
+    UaVariableNode node =
+        variable(
+            parent, name, NodeIds.Boolean, Variant.ofBoolean(false), profile != AlarmProfile.TOUR);
+    if (profile == AlarmProfile.MANUAL) {
+      SimulationNodes.bindControl(node, commands, control);
+    }
+    return node;
+  }
+
+  UaVariableNode variable(
       NodeId parentNodeId, String name, NodeId dataType, Variant initialValue, boolean writable) {
 
     UByte accessLevel =
         AccessLevel.toValue(writable ? AccessLevel.READ_WRITE : AccessLevel.READ_ONLY);
 
-    UaVariableNode node =
+    var builder =
         new UaVariableNodeBuilder(nodeContext)
             .setNodeId(deriveChildNodeId(parentNodeId, name))
             .setBrowseName(new QualifiedName(namespaceIndex, name))
             .setDisplayName(LocalizedText.english(name))
             .setDataType(dataType)
-            .setValueRank(ValueRanks.Scalar)
             .setAccessLevel(accessLevel)
             .setUserAccessLevel(accessLevel)
             .setMinimumSamplingInterval(MIN_SUPPORTED_SAMPLE_RATE)
-            .setValue(goodValue(initialValue))
-            .buildAndAdd();
+            .setValue(goodValue(initialValue));
+
+    if (initialValue.value() instanceof String[] names) {
+      builder
+          .setValueRank(ValueRanks.OneDimension)
+          .setArrayDimensions(new UInteger[] {UInteger.valueOf(names.length)});
+    } else {
+      builder.setValueRank(ValueRanks.Scalar);
+    }
+    UaVariableNode node = builder.buildAndAdd();
 
     addComponent(node, parentNodeId);
 

@@ -174,6 +174,7 @@ public class OpcUaTestServerBuilder {
     addressSpace.put("aliases.enabled", true);
     addressSpace.put("aliases.find-alias-verbose-enabled", true);
     addressSpace.put("alarms.enabled", false);
+    addressSpace.put("alarms.profile", "exercise");
     addressSpace.put("alarms.tick-interval", "1 second");
     addressSpace.put("ctt.enabled", false);
     addressSpace.put("ctt.alarms-and-conditions.enabled", false);

@@ -7,6 +7,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import org.eclipse.milo.opcua.sdk.core.CefactEngineeringUnits;
 import org.eclipse.milo.opcua.sdk.server.conditions.Condition;
 import org.eclipse.milo.opcua.sdk.server.conditions.InstrumentDiagnosticAlarm;
@@ -22,6 +23,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Storage tank TK-200: a fill and draw cycle that overfills and runs low, a leak episode fast
@@ -89,6 +91,7 @@ final class TankModel implements EquipmentModel {
   private final UaVariableNode transmitterHealthy;
   private final UaVariableNode transmitterNormalState;
   private final UaVariableNode simulationEnabled;
+  private final @Nullable UaVariableNode makeupValve;
 
   private final NonExclusiveLevelAlarm levelAlarm;
   private final NonExclusiveRateOfChangeAlarm levelRateAlarm;
@@ -107,6 +110,16 @@ final class TankModel implements EquipmentModel {
     UaObjectNode node = factory.equipmentNode(areaNode, NAME);
     NodeId id = node.getNodeId();
 
+    makeupValve =
+        factory.exercise()
+            ? null
+            : factory.analogVariable(
+                id,
+                "MakeupValvePosition",
+                CefactEngineeringUnits.CODE_P1,
+                new Range(0.0, 100.0),
+                50.0);
+
     level =
         factory.analogVariable(
             id, LEVEL, CefactEngineeringUnits.CODE_P1, new Range(0.0, 100.0), levelValue);
@@ -118,7 +131,7 @@ final class TankModel implements EquipmentModel {
             new Range(0.0, 100.0),
             DEFAULT_TEMPERATURE_SETPOINT);
     temperatureSetpoint =
-        factory.writableAnalogVariable(
+        factory.setpointVariable(
             id,
             TEMPERATURE_SETPOINT,
             CefactEngineeringUnits.CODE_CEL,
@@ -126,24 +139,29 @@ final class TankModel implements EquipmentModel {
             DEFAULT_TEMPERATURE_SETPOINT);
     transmitterHealthy = factory.booleanVariable(id, TRANSMITTER_HEALTHY, true);
     transmitterNormalState = factory.booleanVariable(id, TRANSMITTER_NORMAL_STATE, true);
-    simulationEnabled = factory.writableBooleanVariable(id, SIMULATION_ENABLED, true);
+    simulationEnabled = factory.exerciseSwitch(id, SIMULATION_ENABLED, true);
 
     levelAlarm =
         NonExclusiveLevelAlarm.create(
             factory.nodeContext(),
-            builder ->
-                factory
-                    .condition(
-                        builder,
-                        node,
-                        LEVEL_ALARM,
-                        "Level",
-                        level.getNodeId(),
-                        ConditionClass.PROCESS,
-                        500)
-                    .highHighLimit(95.0, ushort(900))
-                    .highLimit(85.0, ushort(500))
-                    .lowLimit(15.0, ushort(500)));
+            builder -> {
+              if (!factory.exercise()) {
+                builder.highDeadband(2.0).highHighDeadband(2.0);
+              }
+
+              factory
+                  .condition(
+                      builder,
+                      node,
+                      LEVEL_ALARM,
+                      "Level",
+                      level.getNodeId(),
+                      ConditionClass.PROCESS,
+                      500)
+                  .highHighLimit(95.0, ushort(900))
+                  .highLimit(85.0, ushort(500))
+                  .lowLimit(15.0, ushort(500));
+            });
 
     // Rates are percent of span per simulated second, which is what EngineeringUnits being absent
     // means on a rate-of-change alarm: the input's unit per second. A normal draw runs near
@@ -195,6 +213,12 @@ final class TankModel implements EquipmentModel {
                         ConditionClass.MAINTENANCE,
                         800)
                     .normalState(transmitterNormalState.getNodeId()));
+
+    factory.configureActions(levelAlarm, "Check the makeup valve and restore tank level.");
+    factory.configureActions(levelRateAlarm, "Check tank draw and investigate possible leakage.");
+    factory.configureActions(temperatureAlarm, "Check tank heating and temperature feedback.");
+    factory.configureActions(
+        transmitterAlarm, "Repair the level transmitter and verify fresh readings.");
   }
 
   @Override
@@ -248,6 +272,54 @@ final class TankModel implements EquipmentModel {
     levelRateAlarm.setQuality(levelQuality);
     temperatureAlarm.setQuality(plcQuality);
     transmitterAlarm.setQuality(plcQuality);
+  }
+
+  @Override
+  public void publish(PlantSimulation.Sample sample) {
+    factory.setValue(simulationEnabled, Variant.ofBoolean(!sample.paused()));
+    UaVariableNode valve = Objects.requireNonNull(makeupValve);
+    if (sample.offline()) {
+      level.setValue(badValue(COMMUNICATION_ERROR));
+      temperature.setValue(badValue(COMMUNICATION_ERROR));
+      transmitterHealthy.setValue(badValue(COMMUNICATION_ERROR));
+      valve.setValue(badValue(COMMUNICATION_ERROR));
+      return;
+    }
+
+    factory.setValue(valve, Variant.ofDouble(sample.valve()));
+    factory.setValue(temperature, Variant.ofDouble(DEFAULT_TEMPERATURE_SETPOINT));
+    factory.setValue(transmitterHealthy, Variant.ofBoolean(!sample.sensorFailed()));
+    if (sample.sensorFailed()) {
+      level.setValue(badValue(SENSOR_FAILURE));
+    } else {
+      factory.setValue(level, Variant.ofDouble(sample.level()));
+    }
+  }
+
+  @Override
+  public void evaluate(PlantSimulation.Sample sample) {
+    // Part 9 §5.14.2. Loss of remote input changes the local Condition's Quality.
+    // Never feed a missing value into a limit or clear an outstanding diagnostic.
+    StatusCode plcQuality =
+        sample.offline() ? StatusCode.of(StatusCodes.Bad_NoCommunication) : StatusCode.GOOD;
+    StatusCode levelQuality =
+        !sample.offline() && sample.sensorFailed() ? SENSOR_FAILURE : plcQuality;
+    temperatureAlarm.setQuality(plcQuality);
+    transmitterAlarm.setQuality(plcQuality);
+    levelAlarm.setQuality(levelQuality);
+    levelRateAlarm.setQuality(
+        sample.ratePending() ? StatusCode.of(StatusCodes.Bad_WaitingForInitialData) : levelQuality);
+
+    if (!sample.offline()) {
+      temperatureAlarm.evaluate(0.0);
+      transmitterAlarm.evaluate(!sample.sensorFailed(), true);
+      if (!sample.sensorFailed()) {
+        levelAlarm.evaluate(sample.level());
+        if (!sample.ratePending()) {
+          levelRateAlarm.evaluate(sample.levelRate());
+        }
+      }
+    }
   }
 
   @Override

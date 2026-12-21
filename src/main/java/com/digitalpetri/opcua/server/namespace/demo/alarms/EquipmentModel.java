@@ -23,11 +23,17 @@ interface EquipmentModel {
   List<Condition> conditions();
 
   /**
-   * Advance the simulation by one tick.
+   * Advance the independent exercise cycle by one tick.
    *
    * @param tick the monotonic tick counter, starting at zero.
    */
   void tick(long tick);
+
+  /** Publish inputs for one shared tour or manual sample. */
+  void publish(PlantSimulation.Sample sample);
+
+  /** Evaluate after every machine has published its inputs. */
+  void evaluate(PlantSimulation.Sample sample);
 
   /**
    * Whether a scripted fault episode is running at {@code tick}.
