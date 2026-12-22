@@ -150,7 +150,12 @@ public class OpcUaTestServerBuilder {
     }
   }
 
-  private Config buildTestConfig() {
+  /**
+   * Build the same configuration for tests that assemble their own server lifecycle.
+   *
+   * @return the test configuration with an available port unless a port was specified.
+   */
+  public Config buildTestConfig() {
     var testDefaults = new HashMap<String, Object>();
 
     // Network configuration - use available port
@@ -174,7 +179,6 @@ public class OpcUaTestServerBuilder {
     addressSpace.put("aliases.enabled", true);
     addressSpace.put("aliases.find-alias-verbose-enabled", true);
     addressSpace.put("alarms.enabled", false);
-    addressSpace.put("alarms.tick-interval", "1 second");
     addressSpace.put("ctt.enabled", false);
     addressSpace.put("ctt.alarms-and-conditions.enabled", false);
     addressSpace.put("ctt.alarms-and-conditions.dwell-time", "6 seconds");

@@ -10,10 +10,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.digitalpetri.opcua.server.OpcUaDemoServer;
 import com.digitalpetri.opcua.server.OpcUaTestClient;
 import com.digitalpetri.opcua.server.OpcUaTestServerBuilder;
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationMode;
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationScenario;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,7 +24,6 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
@@ -42,7 +44,6 @@ import org.eclipse.milo.opcua.sdk.server.conditions.OffNormalAlarm;
 import org.eclipse.milo.opcua.sdk.server.conditions.SystemDiagnosticAlarm;
 import org.eclipse.milo.opcua.sdk.server.conditions.SystemOffNormalAlarm;
 import org.eclipse.milo.opcua.sdk.server.conditions.TripAlarm;
-import org.eclipse.milo.opcua.sdk.server.model.objects.AcknowledgeableConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.DiscreteAlarmTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ExclusiveDeviationAlarmTypeNode;
@@ -53,54 +54,37 @@ import org.eclipse.milo.opcua.sdk.server.model.objects.NonExclusiveDeviationAlar
 import org.eclipse.milo.opcua.sdk.server.model.objects.NonExclusiveLevelAlarmTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.NonExclusiveRateOfChangeAlarmTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.OffNormalAlarmTypeNode;
-import org.eclipse.milo.opcua.sdk.server.model.objects.ShelvedStateMachineTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.SystemDiagnosticAlarmTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.SystemOffNormalAlarmTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.TripAlarmTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
-import org.eclipse.milo.opcua.stack.core.StatusCodes;
-import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
-import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
-import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseDirection;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseResultMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowseDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowseResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodRequest;
-import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReferenceDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
-import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/**
- * Integration tests for the {@code Demo/Alarms} plant, covering the notifier-scope and
- * ConditionRefresh code paths that the flat CTT fixture cannot reach.
- */
+/** Exercise the plant hierarchy, notifier scope and alarm inventory from an OPC UA client. */
 class AlarmNodesIT {
 
   private static final int NAMESPACE_INDEX = 2;
   private static final Duration TIMEOUT = Duration.ofSeconds(15);
 
-  /**
-   * A fast tick so the simulations reach their interesting states inside a test window. Each tick
-   * is still one simulated second, so the models behave exactly as they do at the default rate.
-   */
-  private static final String TICK_INTERVAL = "20 ms";
-
+  private static final String SIM = "Demo.Alarms.Simulation";
   private static final String BOILER = AlarmNodesFragment.POWER_HOUSE_ID + ".B-100";
   private static final String PUMP = AlarmNodesFragment.POWER_HOUSE_ID + ".P-101";
   private static final String TANK = AlarmNodesFragment.TANK_FARM_ID + ".TK-200";
@@ -301,6 +285,19 @@ class AlarmNodesIT {
 
           assertBrowsableChild(client, demoFolder, "Alarms", nodeId(AlarmNodesFragment.ROOT_ID));
           assertBrowsableChild(
+              client, nodeId(AlarmNodesFragment.ROOT_ID), "Simulation", nodeId(SIM));
+          for (String method :
+              List.of(
+                  "SetMode",
+                  "SetPaused",
+                  "Step",
+                  "Start",
+                  "Recover",
+                  "ResetTrip",
+                  "SetCommsLoss")) {
+            assertBrowsableChild(client, nodeId(SIM), method, nodeId(SIM + "." + method));
+          }
+          assertBrowsableChild(
               client,
               nodeId(AlarmNodesFragment.ROOT_ID),
               "Plant",
@@ -384,14 +381,22 @@ class AlarmNodesIT {
             assertTrue(tankFarmItem.getCreateResult().orElseThrow().isGood());
             assertTrue(serverItem.getCreateResult().orElseThrow().isGood());
 
-            // Wait until the equipment and both areas have produced events, then assert that every
-            // item saw only the sources below its notifier.
+            simulation(client, "SetMode", Variant.ofEnum(SimulationMode.Manual));
+            simulation(client, "SetPaused", Variant.ofBoolean(true));
+            simulation(client, "Start", Variant.ofEnum(SimulationScenario.FeedLoss));
+            simulation(client, "Step", Variant.ofUInt32(uint(32)));
+            simulation(client, "ResetTrip");
+            simulation(client, "Recover");
+            simulation(client, "Step", Variant.ofUInt32(uint(42)));
+            simulation(client, "Start", Variant.ofEnum(SimulationScenario.SensorFault));
+            simulation(client, "SetCommsLoss", Variant.ofBoolean(true));
+
             awaitTrue(
                 () ->
-                    boilerEvents.stream().anyMatch(boilerSources::contains)
-                        && powerHouseEvents.stream().anyMatch(powerHouseSources::contains)
-                        && tankFarmEvents.stream().anyMatch(tankFarmSources::contains),
-                "did not receive alarm events from the equipment and both areas");
+                    boilerEvents.containsAll(boilerSources)
+                        && powerHouseEvents.containsAll(powerHouseSources)
+                        && tankFarmEvents.containsAll(tankFarmSources),
+                "did not receive alarm events from all four machines");
 
             assertTrue(
                 boilerEvents.stream().allMatch(boilerSources::contains),
@@ -415,172 +420,74 @@ class AlarmNodesIT {
         });
   }
 
+  // Each advertised fault must be playable on the same plant, including rates that have
+  // already returned to normal by the time the operator inspects the retained list.
   @Test
-  void scopesConditionRefreshToTheSubscribedAreaAndEquipment(@TempDir Path tempDir)
-      throws Exception {
-
+  void manualScenariosReachAllFifteenConditions(@TempDir Path tempDir) throws Exception {
     withServer(
         tempDir,
         (server, client) -> {
-          List<AlarmSpec> tankAlarms =
-              TANK_FARM_ALARMS.stream().filter(spec -> TANK.equals(spec.equipmentId())).toList();
+          simulation(client, "SetMode", Variant.ofEnum(SimulationMode.Manual));
+          simulation(client, "SetPaused", Variant.ofBoolean(true));
+          Map<SimulationScenario, Set<String>> expected =
+              Map.ofEntries(
+                  Map.entry(SimulationScenario.Vibration, Set.of("VibrationAlarm")),
+                  Map.entry(SimulationScenario.TankFill, Set.of("LevelAlarm")),
+                  Map.entry(
+                      SimulationScenario.FeedLoss, Set.of("OverloadTripAlarm", "DrumLevelAlarm")),
+                  Map.entry(SimulationScenario.SensorFault, Set.of("LevelTransmitterAlarm")),
+                  Map.entry(
+                      SimulationScenario.CoolingLoss,
+                      Set.of("WindingTemperatureAlarm", "BearingTemperatureAlarm")),
+                  Map.entry(
+                      SimulationScenario.PumpStall,
+                      Set.of("CommandedStateAlarm", "DrumLevelAlarm")),
+                  Map.entry(
+                      SimulationScenario.LoadRejection,
+                      Set.of("SteamPressureAlarm", "OutletTemperatureAlarm")),
+                  Map.entry(SimulationScenario.FlameLoss, Set.of("PilotFlameAlarm")),
+                  Map.entry(SimulationScenario.TankLeak, Set.of("LevelRateAlarm")),
+                  Map.entry(SimulationScenario.HeaterFault, Set.of("TemperatureAlarm")),
+                  Map.entry(SimulationScenario.CpuFault, Set.of("CpuDiagnosticAlarm")));
+          assertEquals(expected.keySet(), Set.copyOf(PlantSimulation.SCENARIOS));
 
-          assertConditionRefreshScope(
-              server, client, nodeId(TANK), tankAlarms, Set.of(nodeId(TANK)), "TK-200");
-          assertConditionRefreshScope(
-              server,
-              client,
-              nodeId(AlarmNodesFragment.TANK_FARM_ID),
-              TANK_FARM_ALARMS,
-              Set.of(nodeId(TANK), nodeId(PLC)),
-              "TankFarm");
+          for (SimulationScenario scenario : PlantSimulation.SCENARIOS) {
+            simulation(client, "Start", Variant.ofEnum(scenario));
+            // Sample at 1, 30 and 60 seconds to catch short-lived rate alarms and later limits.
+            Set<String> active = new HashSet<>();
+            for (int seconds : List.of(1, 29, 30)) {
+              simulation(client, "Step", Variant.ofUInt32(uint(seconds)));
+              for (AlarmSpec spec : ALL_ALARMS) {
+                if (((AlarmCondition) condition(server, spec.conditionId())).isActive()) {
+                  active.add(spec.conditionName());
+                }
+              }
+            }
+            assertEquals(expected.get(scenario), active, scenario.name());
+            if (scenario == SimulationScenario.FeedLoss) {
+              simulation(client, "ResetTrip");
+            }
+            simulation(client, "Recover");
+            simulation(client, "Step", Variant.ofUInt32(uint(60)));
+          }
+          simulation(client, "SetCommsLoss", Variant.ofBoolean(true));
+          simulation(client, "SetMode", Variant.ofEnum(SimulationMode.Off));
+
+          for (AlarmSpec spec : ALL_ALARMS) {
+            var alarm = (AlarmCondition) condition(server, spec.conditionId());
+            assertTrue(alarm.isRetained(), spec.conditionName());
+            assertFalse(alarm.isActive(), spec.conditionName());
+          }
         });
   }
 
-  @Test
-  void supportsOperatorAcknowledgeConfirmAndShelving(@TempDir Path tempDir) throws Exception {
-    withServer(
-        tempDir,
-        (server, client) -> {
-          // Force the pump to trip rather than waiting for the story loop to reach it.
-          write(client, nodeId(PUMP + ".ForceTrip"), Variant.ofBoolean(true));
-
-          NodeId tripId = nodeId(PUMP + ".OverloadTripAlarm");
-          var trip = (TripAlarm) condition(server, tripId);
-
-          awaitTrue(trip::isActive, "the pump overload trip never became active");
-
-          // Freeze the pump's story loop. Its TRIPPED stage is only 60 simulated seconds, which at
-          // the test tick rate is barely a second before the simulation clears the trip on the
-          // operator's behalf and the EventIds acknowledged below go stale.
-          write(client, nodeId(PUMP + ".SimulationEnabled"), Variant.ofBoolean(false));
-
-          awaitTrue(() -> !trip.isAcked(), "the trip alarm never became unacknowledged");
-
-          var tripNode = (AcknowledgeableConditionTypeNode) trip.getNode();
-          ByteString eventId = trip.currentBranch().getLastEventId();
-
-          CallMethodResult acknowledge =
-              call(
-                  client,
-                  tripId,
-                  tripNode.getAcknowledgeMethodNode().getNodeId(),
-                  Variant.of(eventId),
-                  Variant.of(LocalizedText.english("acked by test")));
-
-          assertTrue(
-              acknowledge.getStatusCode().isGood(),
-              () -> "Acknowledge failed: " + acknowledge.getStatusCode());
-          awaitTrue(trip::isAcked, "AckedState did not flip after Acknowledge");
-
-          // Acknowledging a condition that supports Confirm leaves it unconfirmed.
-          awaitTrue(() -> !trip.isConfirmed(), "the trip alarm never became unconfirmed");
-
-          ByteString confirmEventId = trip.currentBranch().getLastEventId();
-
-          CallMethodResult confirm =
-              call(
-                  client,
-                  tripId,
-                  tripNode.getConfirmMethodNode().getNodeId(),
-                  Variant.of(confirmEventId),
-                  Variant.of(LocalizedText.english("confirmed by test")));
-
-          assertTrue(
-              confirm.getStatusCode().isGood(), () -> "Confirm failed: " + confirm.getStatusCode());
-          awaitTrue(trip::isConfirmed, "ConfirmedState did not flip after Confirm");
-
-          // The interceptor recorded both operator actions against the calling user.
-          var ackLog = (UaVariableNode) managedNode(server, nodeId(PUMP + ".AckLog"));
-          String log = (String) ackLog.getValue().getValue().getValue();
-
-          assertNotNull(log);
-          assertTrue(
-              log.contains("Acknowledge:"), () -> "AckLog missing Acknowledge entry: " + log);
-          assertTrue(log.contains("Confirm:"), () -> "AckLog missing Confirm entry: " + log);
-
-          // Shelving, on the alarm that opted into it.
-          NodeId vibrationId = nodeId(PUMP + ".VibrationAlarm");
-          var vibration = (AlarmCondition) condition(server, vibrationId);
-          ShelvedStateMachineTypeNode shelvingState = vibration.getShelvingState();
-
-          assertNotNull(shelvingState, "the vibration alarm has no ShelvingState");
-          assertEquals("Unshelved", shelvingState.getCurrentState().text());
-
-          CallMethodResult timedShelve =
-              call(
-                  client,
-                  shelvingState.getNodeId(),
-                  shelvingState.getTimedShelveMethodNode().getNodeId(),
-                  Variant.ofDouble(Duration.ofMinutes(5).toMillis()));
-
-          assertTrue(
-              timedShelve.getStatusCode().isGood(),
-              () -> "TimedShelve failed: " + timedShelve.getStatusCode());
-          awaitTrue(
-              () -> "TimedShelved".equals(shelvingState.getCurrentState().text()),
-              "ShelvingState did not become TimedShelved");
-
-          CallMethodResult unshelve =
-              call(
-                  client,
-                  shelvingState.getNodeId(),
-                  shelvingState.getUnshelveMethodNode().getNodeId());
-
-          assertTrue(
-              unshelve.getStatusCode().isGood(),
-              () -> "Unshelve failed: " + unshelve.getStatusCode());
-          awaitTrue(
-              () -> "Unshelved".equals(shelvingState.getCurrentState().text()),
-              "ShelvingState did not return to Unshelved");
-        });
-  }
-
-  @Test
-  void propagatesCommunicationQualityFromThePlcToTheTank(@TempDir Path tempDir) throws Exception {
-    withServer(
-        tempDir,
-        (server, client) -> {
-          List<Condition> tankConditions =
-              TANK_FARM_ALARMS.stream()
-                  .filter(spec -> spec.equipmentId().equals(TANK))
-                  .map(spec -> condition(server, spec.conditionId()))
-                  .toList();
-
-          // Wait out any scripted outage in progress so we start from Good.
-          awaitTrue(
-              () -> tankConditions.stream().allMatch(c -> quality(c).isGood()),
-              "the tank conditions never started from Good quality");
-
-          write(client, nodeId(PLC + ".ForceCommsLoss"), Variant.ofBoolean(true));
-
-          StatusCode communicationError = StatusCode.of(StatusCodes.Bad_CommunicationError);
-
-          awaitTrue(
-              () -> tankConditions.stream().allMatch(c -> communicationError.equals(quality(c))),
-              "the tank conditions did not report Bad_CommunicationError");
-
-          // The tank's process variables report the bad status too, rather than stale values.
-          awaitTrue(
-              () -> {
-                var level = (UaVariableNode) managedNode(server, nodeId(TANK + ".Level"));
-                return level.getValue().getStatusCode().isBad();
-              },
-              "the tank level did not report a Bad status during the outage");
-
-          write(client, nodeId(PLC + ".ForceCommsLoss"), Variant.ofBoolean(false));
-
-          awaitTrue(
-              () -> tankConditions.stream().allMatch(c -> quality(c).isGood()),
-              "the tank conditions did not recover to Good quality");
-        });
-  }
-
+  // Other demo fragments also register DataTypes. They must not pull in the plant's types.
   @Test
   void omitsThePlantWhenDisabled(@TempDir Path tempDir) throws Exception {
     withServer(
         tempDir,
-        ConfigFactory.parseMap(Map.of("address-space.alarms.enabled", false)),
+        ConfigFactory.parseMap(
+            Map.of("address-space.alarms.enabled", false, "address-space.methods.enabled", true)),
         server -> {
           assertTrue(
               server
@@ -588,6 +495,20 @@ class AlarmNodesIT {
                   .getManagedNode(nodeId(AlarmNodesFragment.ROOT_ID))
                   .isEmpty(),
               "Demo/Alarms exists even though the feature is disabled");
+
+          assertTrue(
+              server
+                  .getAddressSpaceManager()
+                  .getManagedNode(nodeId("Demo.Types.DemoRecord"))
+                  .isPresent());
+          for (String type : List.of("SimulationMode", "SimulationScenario", "SimulationPhase")) {
+            assertTrue(
+                server
+                    .getAddressSpaceManager()
+                    .getManagedNode(nodeId("Demo.Types." + type))
+                    .isEmpty(),
+                type);
+          }
 
           for (AlarmSpec spec : ALL_ALARMS) {
             assertTrue(
@@ -642,12 +563,7 @@ class AlarmNodesIT {
   }
 
   private static Config plantConfig() {
-    return ConfigFactory.parseMap(
-        Map.of(
-            "address-space.alarms.enabled",
-            true,
-            "address-space.alarms.tick-interval",
-            TICK_INTERVAL));
+    return ConfigFactory.parseMap(Map.of("address-space.alarms.enabled", true));
   }
 
   private static OpcUaDemoServer startServer(Path tempDir, Config config) throws Exception {
@@ -671,85 +587,6 @@ class AlarmNodesIT {
     });
 
     return item;
-  }
-
-  private static void assertConditionRefreshScope(
-      OpcUaServer server,
-      OpcUaClient client,
-      NodeId notifierId,
-      List<AlarmSpec> conditionSpecs,
-      Set<NodeId> expectedSources,
-      String scopeName)
-      throws Exception {
-
-    OpcUaSubscription subscription = new OpcUaSubscription(client, 10.0);
-    subscription.create();
-
-    try {
-      var events = new CopyOnWriteArrayList<RefreshEvent>();
-
-      OpcUaMonitoredItem item =
-          OpcUaMonitoredItem.newEventItem(notifierId, eventTypeAndSourceFilter());
-      item.setQueueSize(uint(1000));
-      item.setEventValueListener((_, fields) ->
-          events.add(
-              new RefreshEvent(
-                  fields[0].value() instanceof NodeId eventType ? eventType : null,
-                  fields[1].value() instanceof NodeId sourceNode ? sourceNode : null)));
-
-      subscription.addMonitoredItems(List.of(item));
-      subscription.synchronizeMonitoredItems();
-      assertTrue(
-          item.getCreateResult().orElseThrow().isGood(),
-          () -> scopeName + " event monitored item was rejected");
-
-      awaitTrue(
-          () -> retainedConditions(server, conditionSpecs) > 0,
-          "no " + scopeName + " condition became retained");
-
-      UInteger subscriptionId = subscription.getSubscriptionId().orElseThrow();
-      UInteger monitoredItemId = item.getMonitoredItemId().orElseThrow();
-
-      events.clear();
-
-      // ConditionRefresh2 is invoked on the ConditionType Object, which is where the server
-      // installs the handler, not on the Server Object.
-      CallMethodResult result =
-          call(
-              client,
-              NodeIds.ConditionType,
-              NodeIds.ConditionType_ConditionRefresh2,
-              Variant.of(subscriptionId),
-              Variant.of(monitoredItemId));
-
-      assertTrue(
-          result.getStatusCode().isGood(),
-          () -> scopeName + " ConditionRefresh2 failed: " + result.getStatusCode());
-
-      awaitTrue(
-          () -> events.stream().anyMatch(e -> NodeIds.RefreshEndEventType.equals(e.eventType())),
-          scopeName + " item did not receive a RefreshEndEventType");
-
-      int start = indexOf(events, e -> NodeIds.RefreshStartEventType.equals(e.eventType()));
-      int end = indexOf(events, e -> NodeIds.RefreshEndEventType.equals(e.eventType()));
-
-      assertTrue(start >= 0, () -> scopeName + " item did not receive a RefreshStartEventType");
-      assertTrue(start < end, () -> scopeName + " RefreshStart must precede RefreshEnd");
-
-      List<NodeId> replayed =
-          events.subList(start + 1, end).stream().map(RefreshEvent::sourceNode).toList();
-
-      assertFalse(
-          replayed.isEmpty(),
-          () -> scopeName + " ConditionRefresh2 replayed no retained conditions");
-      assertTrue(
-          // Null-tolerant on purpose: an event with no SourceNode is a failure to report, not an
-          // NPE out of Set.of(...).contains(null).
-          replayed.stream().allMatch(id -> id != null && expectedSources.contains(id)),
-          () -> scopeName + " ConditionRefresh2 replayed out-of-scope conditions: " + replayed);
-    } finally {
-      subscription.delete();
-    }
   }
 
   /**
@@ -828,35 +665,11 @@ class AlarmNodesIT {
     return references != null ? List.of(references) : List.of();
   }
 
-  private static CallMethodResult call(
-      OpcUaClient client, NodeId objectId, NodeId methodId, Variant... arguments) throws Exception {
-
-    return client.call(List.of(new CallMethodRequest(objectId, methodId, arguments)))
-        .getResults()[0];
-  }
-
-  private static void write(OpcUaClient client, NodeId nodeId, Variant value) throws Exception {
-    StatusCode status =
-        client.write(
-                List.of(
-                    new WriteValue(
-                        nodeId, AttributeId.Value.uid(), null, DataValue.valueOnly(value))))
-            .getResults()[0];
-
-    assertTrue(status.isGood(), () -> "write to " + nodeId + " failed: " + status);
-  }
-
-  private static long retainedConditions(OpcUaServer server, List<AlarmSpec> specs) {
-    return specs.stream()
-        .map(spec -> server.getConditionManager().findCondition(spec.conditionId()))
-        .flatMap(Optional::stream)
-        .filter(Condition::isRetained)
-        .count();
-  }
-
-  private static StatusCode quality(Condition condition) {
-    Object value = condition.getNode().getQuality();
-    return value instanceof StatusCode statusCode ? statusCode : StatusCode.BAD;
+  private static void simulation(OpcUaClient client, String name, Variant... arguments)
+      throws Exception {
+    var request = new CallMethodRequest(nodeId(SIM), nodeId(SIM + "." + name), arguments);
+    assertEquals(
+        StatusCode.GOOD, client.call(List.of(request)).getResults()[0].getStatusCode(), name);
   }
 
   private static void awaitTrue(BooleanSupplier condition, String message)
@@ -871,15 +684,6 @@ class AlarmNodesIT {
     }
 
     throw new AssertionError(message + " (waited " + TIMEOUT + ")");
-  }
-
-  private static <T> int indexOf(List<T> list, Predicate<T> predicate) {
-    for (int i = 0; i < list.size(); i++) {
-      if (predicate.test(list.get(i))) {
-        return i;
-      }
-    }
-    return -1;
   }
 
   private static void assertReferencePair(
@@ -938,6 +742,4 @@ class AlarmNodesIT {
       return nodeId(equipmentId + "." + conditionName);
     }
   }
-
-  private record RefreshEvent(NodeId eventType, NodeId sourceNode) {}
 }

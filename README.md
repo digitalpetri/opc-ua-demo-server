@@ -125,6 +125,63 @@ The same applies to the full `server.conf` that the server writes on first run. 
 older version with a data directory that a newer version created, reduce `server.conf` to your
 overrides or replace it with the default configuration for the older version.
 
+### Alarms and Conditions
+
+Subscribe to events on `Demo/Alarms/Plant` and call `ConditionRefresh` on
+`ConditionType` for the subscription. Subscribe to `PowerHouse`, `TankFarm` or one
+machine to narrow the scope. `Server` sees all enabled event producers.
+
+The plant starts in **Automatic** mode. Pump vibration and tank level each go High
+and return to normal, with one change every 45 seconds. Browse to
+**`Demo/Alarms/Simulation`** to read `Mode`, `Scenario`, `Phase`, `ElapsedSeconds`,
+`Paused`, `NextAction` and `CanControl`. Use its Methods to change the shared simulation without
+restarting the server.
+
+`Mode`, `Scenario` and `Phase` use custom OPC UA Enumerations. The examples below
+use their symbolic names. In a client that displays raw values, send the matching
+`Int32` code. Read the DataType's `EnumStrings` or `DataTypeDefinition` for the labels.
+
+| Method | Int32 code | Effect |
+| --- | --- | --- |
+| `SetMode(Off)` | 0 | Park the inputs at normal values. The plant stays browsable and outstanding operator work stays visible. |
+| `SetMode(Manual)` | 1 | Start with healthy equipment. Choose a fault from `AvailableScenarios`. |
+| `SetMode(Automatic)` | 2 | Resume the cycle and release control. |
+
+In Automatic or Manual mode, `SetPaused(true)` pauses the clock. Use `Step(seconds)`
+to advance 1 to 60 simulated seconds at a time.
+
+To inspect a tank filling too far, try these calls on `Simulation` in one session.
+
+1. Call `SetMode(Manual)`, `SetPaused(true)` and `Start(TankFill)`.
+   The scenario code for TankFill is 2.
+2. Call `Step(30)` to reach High at 85%. Call `Step(30)` again for HighHigh at
+   95%. Acknowledge the level alarm. Both limits belong to the same Condition.
+3. Call `Recover()` and `Step(5)`. Level drops below 93% and HighHigh clears.
+   High is still active and needs a fresh acknowledgement.
+4. Call `Step(45)` to return to Ready. Refresh to see any outstanding work.
+   Call `SetMode(Automatic)` when finished.
+
+Any session, including an anonymous one, can take control while the plant runs
+in Automatic mode. Other sessions read `CanControl` as false. They can still subscribe,
+comment and acknowledge alarms. The plant returns to Automatic mode when the
+controlling session closes, expires or goes 15 minutes without a successful Simulation
+command. Shelving timers always use real time.
+
+The [simulation guide](docs/design/alarm-simulation.md) covers all 11 scenarios, pump
+reset, communication loss and the 15 Conditions.
+
+#### Upgrading
+
+The old `address-space.alarms.profile` and `tick-interval` keys have no effect.
+Process inputs and setpoints are read-only. Use the Simulation Methods in place of
+per-machine switches and force writes. Existing configuration files stay intact.
+
+CTT alarm fixtures are opt-in. Older files may explicitly enable them. Set
+`address-space.ctt.alarms-and-conditions.enabled = false` to silence their rapid
+events while keeping other CTT nodes. For focused CTT alarm tests, omit the entire
+plant with `address-space.alarms.enabled = false` and enable both
+`address-space.ctt.enabled` and `address-space.ctt.alarms-and-conditions.enabled`.
+
 ### Alias Names
 
 OPC UA Part 17 Alias Names support is enabled by default. The server publishes two categories under

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.typesafe.config.Config;
+import com.typesafe.config.ConfigValueFactory;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -17,6 +18,33 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class OpcUaDemoServerConfigurationTest {
+
+  // Older full configurations explicitly enable CTT alarms. Preserve the administrator's
+  // selection while keeping fresh installs free of the fast conformance fixtures.
+  @Test
+  void alarmConfigurationOnlySelectsWhichProducersToInstall(@TempDir Path directory)
+      throws Exception {
+    Path path = directory.resolve("server.conf");
+    Config fresh = OpcUaDemoServer.loadConfiguration(path);
+    String fixtures = "address-space.ctt.alarms-and-conditions.enabled";
+    assertTrue(fresh.getBoolean("address-space.alarms.enabled"));
+    assertFalse(fresh.hasPath("address-space.alarms.profile"));
+    assertFalse(fresh.hasPath("address-space.alarms.tick-interval"));
+    assertTrue(fresh.getBoolean("address-space.ctt.enabled"));
+    assertFalse(fresh.getBoolean(fixtures));
+
+    String oldFile =
+        fresh
+            .withValue(fixtures, ConfigValueFactory.fromAnyRef(true))
+            .withValue(
+                "address-space.alarms.tick-interval", ConfigValueFactory.fromAnyRef("1 second"))
+            .root()
+            .render();
+    Files.writeString(path, oldFile);
+    Config upgraded = OpcUaDemoServer.loadConfiguration(path);
+    assertTrue(upgraded.getBoolean(fixtures));
+    assertEquals(oldFile, Files.readString(path));
+  }
 
   // A Docker bind mount of a missing host file creates an empty directory named server.conf.
   // Loading must fail instead of silently starting the server on the built-in defaults.

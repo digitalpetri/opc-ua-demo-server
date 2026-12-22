@@ -8,7 +8,6 @@ import com.digitalpetri.opcua.server.namespace.demo.methods.DemoMethodsFragment;
 import com.digitalpetri.opcua.server.namespace.demo.types.DemoTypesFragment;
 import com.digitalpetri.opcua.server.namespace.demo.values.DemoValuesFragment;
 import com.typesafe.config.Config;
-import java.time.Duration;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.Reference.Direction;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceComposite;
@@ -30,11 +29,15 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.IdType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class DemoNamespace extends AddressSpaceComposite implements Namespace, Lifecycle {
 
   public static final String NAMESPACE_URI =
       "urn:opc:eclipse:milo:opc-ua-demo-server:namespace:demo";
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(DemoNamespace.class);
 
   private final LifecycleManager lifecycleManager = new LifecycleManager();
 
@@ -68,12 +71,32 @@ public class DemoNamespace extends AddressSpaceComposite implements Namespace, L
     lifecycleManager.addLifecycle(demoFragment);
 
     boolean alarmsEnabled = config.getBoolean("address-space.alarms.enabled");
-    if (alarmsEnabled) {
-      Duration tickInterval = config.getDuration("address-space.alarms.tick-interval");
-      lifecycleManager.addLifecycle(new AlarmNodesFragment(server, this, tickInterval));
+    boolean valuesEnabled = config.getBoolean("address-space.values.enabled");
+    boolean constraintsEnabled = config.getBoolean("address-space.constraints.enabled");
+    boolean methodsEnabled = config.getBoolean("address-space.methods.enabled");
+
+    boolean examplesEnabled = valuesEnabled || constraintsEnabled || methodsEnabled;
+    if (alarmsEnabled || examplesEnabled) {
+      lifecycleManager.addLifecycle(
+          new DemoTypesFragment(server, this, alarmsEnabled, examplesEnabled));
     }
 
     boolean cttEnabled = config.getBoolean("address-space.ctt.enabled");
+    boolean cttAlarms =
+        cttEnabled && config.getBoolean("address-space.ctt.alarms-and-conditions.enabled");
+
+    if (alarmsEnabled) {
+      lifecycleManager.addLifecycle(new AlarmNodesFragment(server, this));
+    }
+
+    LOGGER.info("Alarm producers: Demo/Alarms/Plant={}, CTT={}", alarmsEnabled, cttAlarms);
+    if (alarmsEnabled && cttAlarms) {
+      LOGGER.warn(
+          "Both the demo plant and CTT alarm fixtures publish to Server. Older copied "
+              + "configurations enable both. For the plant alone set "
+              + "address-space.ctt.alarms-and-conditions.enabled = false");
+    }
+
     if (cttEnabled) {
       var cttNodes = new CttNodes(server, this);
       register(cttNodes);
@@ -84,14 +107,6 @@ public class DemoNamespace extends AddressSpaceComposite implements Namespace, L
     if (massNodesEnabled) {
       var massFragment = new MassNodesFragment(server, this);
       lifecycleManager.addLifecycle(massFragment);
-    }
-
-    boolean valuesEnabled = config.getBoolean("address-space.values.enabled");
-    boolean constraintsEnabled = config.getBoolean("address-space.constraints.enabled");
-    boolean methodsEnabled = config.getBoolean("address-space.methods.enabled");
-
-    if (valuesEnabled || constraintsEnabled || methodsEnabled) {
-      lifecycleManager.addLifecycle(new DemoTypesFragment(server, this));
     }
 
     if (valuesEnabled) {

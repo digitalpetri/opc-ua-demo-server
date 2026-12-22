@@ -5,13 +5,16 @@ import static com.digitalpetri.opcua.server.namespace.demo.Util.deriveChildNodeI
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 
-import com.digitalpetri.opcua.server.namespace.demo.EuRangeCheckFilter;
-import java.util.function.DoubleConsumer;
+import java.util.function.Predicate;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.Reference.Direction;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
+import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.conditions.Condition;
 import org.eclipse.milo.opcua.sdk.server.conditions.ConditionBuilder;
+import org.eclipse.milo.opcua.sdk.server.conditions.ConditionMethodInterceptor;
+import org.eclipse.milo.opcua.sdk.server.methods.AbstractMethodInvocationHandler.InvocationContext;
 import org.eclipse.milo.opcua.sdk.server.model.variables.AnalogItemTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
@@ -24,6 +27,7 @@ import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.InstantiationReques
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -33,13 +37,14 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.structured.EUInformation;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 
 /**
  * Node-building helpers shared by the {@code Demo/Alarms} equipment models: Object Nodes, process
- * variables, and the publish that pairs a sampled value with the alarm evaluation it feeds.
+ * variables and Condition actions.
  */
 final class AlarmNodeFactory {
 
@@ -51,9 +56,51 @@ final class AlarmNodeFactory {
   private final UaNodeContext nodeContext;
   private final UShort namespaceIndex;
 
-  AlarmNodeFactory(UaNodeContext nodeContext, UShort namespaceIndex) {
+  private final Predicate<Session> canSetEnabled;
+  private final OperatorActions defaultActions;
+
+  AlarmNodeFactory(
+      UaNodeContext nodeContext, UShort namespaceIndex, Predicate<Session> canSetEnabled) {
     this.nodeContext = nodeContext;
     this.namespaceIndex = namespaceIndex;
+    this.canSetEnabled = canSetEnabled;
+    this.defaultActions = new OperatorActions(this);
+  }
+
+  void configureActions(Condition alarm, String response) {
+    configureActions(alarm, response, defaultActions);
+  }
+
+  /** Milo provides one interceptor per Condition and owns the changing event Message. */
+  void configureActions(Condition alarm, String response, OperatorActions actions) {
+    alarm.getNode().setDescription(LocalizedText.english(response));
+    alarm.setInterceptor(actions);
+  }
+
+  static class OperatorActions implements ConditionMethodInterceptor {
+    private final Predicate<Session> canSetEnabled;
+
+    OperatorActions(AlarmNodeFactory factory) {
+      canSetEnabled = factory.canSetEnabled;
+    }
+
+    // The simulation re-enables Conditions on leaving Manual. That internal call has no Session.
+    @Override
+    public Outcome onEnable(InvocationContext context) throws UaException {
+      return context.getSession().isEmpty() ? Outcome.PROCEED : requireControl(context);
+    }
+
+    @Override
+    public Outcome onDisable(InvocationContext context) throws UaException {
+      return requireControl(context);
+    }
+
+    private Outcome requireControl(InvocationContext context) throws UaException {
+      if (context.getSession().filter(canSetEnabled).isEmpty()) {
+        throw new UaException(StatusCodes.Bad_UserAccessDenied);
+      }
+      return Outcome.PROCEED;
+    }
   }
 
   UaNodeContext nodeContext() {
@@ -198,42 +245,7 @@ final class AlarmNodeFactory {
       double initialValue)
       throws UaException {
 
-    return analogVariable(parentNodeId, name, engineeringUnits, euRange, initialValue, false);
-  }
-
-  /**
-   * Create a writable AnalogItemType Variable whose writes are range-checked against its EURange.
-   *
-   * @param parentNodeId the {@link NodeId} of the parent Node.
-   * @param name the BrowseName and DisplayName of the new Node.
-   * @param engineeringUnits the EngineeringUnits Property value.
-   * @param euRange the EURange Property value.
-   * @param initialValue the initial value.
-   * @return the created {@link AnalogItemTypeNode}.
-   * @throws UaException if instantiating the Node fails.
-   */
-  AnalogItemTypeNode writableAnalogVariable(
-      NodeId parentNodeId,
-      String name,
-      EUInformation engineeringUnits,
-      Range euRange,
-      double initialValue)
-      throws UaException {
-
-    return analogVariable(parentNodeId, name, engineeringUnits, euRange, initialValue, true);
-  }
-
-  private AnalogItemTypeNode analogVariable(
-      NodeId parentNodeId,
-      String name,
-      EUInformation engineeringUnits,
-      Range euRange,
-      double initialValue,
-      boolean writable)
-      throws UaException {
-
-    UByte accessLevel =
-        AccessLevel.toValue(writable ? AccessLevel.READ_WRITE : AccessLevel.READ_ONLY);
+    UByte accessLevel = AccessLevel.toValue(AccessLevel.READ_ONLY);
 
     var request =
         InstantiationRequest.of(AnalogItemTypeNode.class, NodeIds.AnalogItemType)
@@ -249,16 +261,6 @@ final class AlarmNodeFactory {
             .rootAttribute(AttributeId.UserAccessLevel, accessLevel)
             .rootAttribute(AttributeId.MinimumSamplingInterval, MIN_SUPPORTED_SAMPLE_RATE)
             .value(goodValue(Variant.ofDouble(initialValue)));
-
-    if (writable) {
-      // Node-local behavior belongs in a hook, which runs against the staged graph before anything
-      // is published; structure and Property values do not (they would escape the batch).
-      request.onNode((declaration, node, parent, graph) -> {
-        if (declaration == null) {
-          node.getFilterChain().addLast(EuRangeCheckFilter.INSTANCE);
-        }
-      });
-    }
 
     AnalogItemTypeNode analogNode =
         nodeContext.getServer().getNodeInstantiator().instantiate(request.build()).root();
@@ -278,21 +280,7 @@ final class AlarmNodeFactory {
    * @return the created {@link UaVariableNode}.
    */
   UaVariableNode booleanVariable(NodeId parentNodeId, String name, boolean initialValue) {
-    return scalarVariable(
-        parentNodeId, name, NodeIds.Boolean, Variant.ofBoolean(initialValue), false);
-  }
-
-  /**
-   * Create a writable Boolean Variable, for operator inputs such as resets and mode switches.
-   *
-   * @param parentNodeId the {@link NodeId} of the parent Node.
-   * @param name the BrowseName and DisplayName of the new Node.
-   * @param initialValue the initial value.
-   * @return the created {@link UaVariableNode}.
-   */
-  UaVariableNode writableBooleanVariable(NodeId parentNodeId, String name, boolean initialValue) {
-    return scalarVariable(
-        parentNodeId, name, NodeIds.Boolean, Variant.ofBoolean(initialValue), true);
+    return variable(parentNodeId, name, NodeIds.Boolean, Variant.ofBoolean(initialValue));
   }
 
   /**
@@ -304,28 +292,31 @@ final class AlarmNodeFactory {
    * @return the created {@link UaVariableNode}.
    */
   UaVariableNode stringVariable(NodeId parentNodeId, String name, String initialValue) {
-    return scalarVariable(
-        parentNodeId, name, NodeIds.String, Variant.ofString(initialValue), false);
+    return variable(parentNodeId, name, NodeIds.String, Variant.ofString(initialValue));
   }
 
-  private UaVariableNode scalarVariable(
-      NodeId parentNodeId, String name, NodeId dataType, Variant initialValue, boolean writable) {
+  UaVariableNode variable(NodeId parentNodeId, String name, NodeId dataType, Variant initialValue) {
+    UByte accessLevel = AccessLevel.toValue(AccessLevel.READ_ONLY);
 
-    UByte accessLevel =
-        AccessLevel.toValue(writable ? AccessLevel.READ_WRITE : AccessLevel.READ_ONLY);
-
-    UaVariableNode node =
+    var builder =
         new UaVariableNodeBuilder(nodeContext)
             .setNodeId(deriveChildNodeId(parentNodeId, name))
             .setBrowseName(new QualifiedName(namespaceIndex, name))
             .setDisplayName(LocalizedText.english(name))
             .setDataType(dataType)
-            .setValueRank(ValueRanks.Scalar)
             .setAccessLevel(accessLevel)
             .setUserAccessLevel(accessLevel)
             .setMinimumSamplingInterval(MIN_SUPPORTED_SAMPLE_RATE)
-            .setValue(goodValue(initialValue))
-            .buildAndAdd();
+            .setValue(goodValue(initialValue));
+
+    if (initialValue.value() instanceof Object[] elements) {
+      builder
+          .setValueRank(ValueRanks.OneDimension)
+          .setArrayDimensions(new UInteger[] {UInteger.valueOf(elements.length)});
+    } else {
+      builder.setValueRank(ValueRanks.Scalar);
+    }
+    UaVariableNode node = builder.buildAndAdd();
 
     addComponent(node, parentNodeId);
 
@@ -340,48 +331,6 @@ final class AlarmNodeFactory {
    */
   void setValue(UaVariableNode variable, Variant value) {
     variable.setValue(goodValue(value));
-  }
-
-  /**
-   * Publish one sample and evaluate the alarm watching it against that same sample.
-   *
-   * <p>Taking the sample as a parameter is deliberate: computing it once here is what keeps the
-   * value a client reads identical to the value that decided the alarm state, rather than two
-   * independently noised samples that disagree.
-   *
-   * @param variable the {@link UaVariableNode} to publish on.
-   * @param value the sampled value.
-   * @param evaluate the alarm's {@code evaluate} method.
-   */
-  void publish(UaVariableNode variable, double value, DoubleConsumer evaluate) {
-    setValue(variable, Variant.ofDouble(value));
-    evaluate.accept(value);
-  }
-
-  /**
-   * Read the current Boolean value of a Variable, e.g. an operator input sampled inside a tick.
-   *
-   * @param variable the {@link UaVariableNode} to read.
-   * @param defaultValue the value to return if the Variable does not currently hold a Boolean.
-   * @return the current Boolean value.
-   */
-  static boolean booleanValue(UaVariableNode variable, boolean defaultValue) {
-    return variable.getValue().getValue().getValue() instanceof Boolean value
-        ? value
-        : defaultValue;
-  }
-
-  /**
-   * Read the current numeric value of a Variable, e.g. a writable setpoint sampled inside a tick.
-   *
-   * @param variable the {@link UaVariableNode} to read.
-   * @param defaultValue the value to return if the Variable does not currently hold a number.
-   * @return the current numeric value.
-   */
-  static double doubleValue(UaVariableNode variable, double defaultValue) {
-    return variable.getValue().getValue().getValue() instanceof Number value
-        ? value.doubleValue()
-        : defaultValue;
   }
 
   /**
