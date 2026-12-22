@@ -33,12 +33,20 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
+import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePath;
+import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathResult;
+import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathTarget;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
+import org.eclipse.milo.opcua.stack.core.types.structured.RelativePath;
+import org.eclipse.milo.opcua.stack.core.types.structured.RelativePathElement;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -171,6 +179,57 @@ class SignalsIT {
     Set<QualifiedName> expected =
         Arrays.stream(names).map(name -> new QualifiedName(0, name)).collect(Collectors.toSet());
     assertEquals(expected, properties, node.getNodeId().toString());
+  }
+
+  // Part 4 §5.9.4 returns one result per path. A missing property in the middle of a batch
+  // must leave the other targets readable in request order.
+  @Test
+  void missingCounterUnitsDoNotDisruptBatchedPropertyLookup() throws Exception {
+    NodeId temperature = id("Process.Temperature");
+    NodeId heater = id("Process.HeaterEnabled");
+    List<BrowsePath> paths =
+        List.of(
+            propertyPath(temperature, "EngineeringUnits"),
+            propertyPath(temperature, "EURange"),
+            propertyPath(id("Diagnostics.Counter"), "EngineeringUnits"),
+            propertyPath(heater, "TrueState"),
+            propertyPath(heater, "FalseState"));
+
+    BrowsePathResult[] results = client.translateBrowsePaths(paths).getResults();
+    assertNotNull(results);
+    assertEquals(paths.size(), results.length);
+    assertEquals(StatusCodes.Bad_NoMatch, results[2].getStatusCode().value());
+
+    List<NodeId> properties =
+        List.of(
+            targetId(results[0]), targetId(results[1]), targetId(results[3]), targetId(results[4]));
+    List<DataValue> values = client.readValues(0.0, TimestampsToReturn.Neither, properties);
+    assertEquals(properties.size(), values.size());
+    for (DataValue value : values) {
+      assertTrue(value.statusCode().isGood(), value::toString);
+    }
+
+    var units = assertInstanceOf(ExtensionObject.class, values.get(0).value().value());
+    var range = assertInstanceOf(ExtensionObject.class, values.get(1).value().value());
+    assertEquals(CefactEngineeringUnits.CODE_CEL, units.decode(client.getStaticEncodingContext()));
+    assertEquals(new Range(30.0, 90.0), range.decode(client.getStaticEncodingContext()));
+    assertEquals(LocalizedText.english("Heating"), values.get(2).value().value());
+    assertEquals(LocalizedText.english("Off"), values.get(3).value().value());
+  }
+
+  private static BrowsePath propertyPath(NodeId signal, String name) {
+    var element =
+        new RelativePathElement(NodeIds.HasProperty, false, true, new QualifiedName(0, name));
+    return new BrowsePath(signal, new RelativePath(new RelativePathElement[] {element}));
+  }
+
+  private NodeId targetId(BrowsePathResult result) {
+    assertTrue(result.getStatusCode().isGood(), result::toString);
+    BrowsePathTarget[] targets = result.getTargets();
+    assertNotNull(targets);
+    assertEquals(1, targets.length);
+    assertEquals(UInteger.MAX, targets[0].getRemainingPathIndex());
+    return targets[0].getTargetId().toNodeId(client.getNamespaceTable()).orElseThrow();
   }
 
   // Check actual Publish notifications with a single queued sample, including source time
