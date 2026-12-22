@@ -5,6 +5,7 @@ import com.digitalpetri.opcua.server.namespace.demo.constraints.DemoConstraintsF
 import com.digitalpetri.opcua.server.namespace.demo.ctt.CttNodes;
 import com.digitalpetri.opcua.server.namespace.demo.debug.DebugNodesFragment;
 import com.digitalpetri.opcua.server.namespace.demo.methods.DemoMethodsFragment;
+import com.digitalpetri.opcua.server.namespace.demo.signals.SignalsFragment;
 import com.digitalpetri.opcua.server.namespace.demo.types.DemoTypesFragment;
 import com.digitalpetri.opcua.server.namespace.demo.values.DemoValuesFragment;
 import com.typesafe.config.Config;
@@ -69,6 +70,7 @@ public class DemoNamespace extends AddressSpaceComposite implements Namespace, L
 
     demoFragment = new DemoFragment(server, this, namespaceIndex);
     lifecycleManager.addLifecycle(demoFragment);
+    lifecycleManager.addLifecycle(new SignalsFragment(server, this));
 
     boolean alarmsEnabled = config.getBoolean("address-space.alarms.enabled");
     boolean valuesEnabled = config.getBoolean("address-space.values.enabled");

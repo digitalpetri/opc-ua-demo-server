@@ -91,6 +91,36 @@ docker run --rm -it -p 4840:4840 opc-ua-demo-server
 
 The volume mount above works the same way with a locally built image.
 
+## Trending signals
+
+Browse **Objects → Demo → Signals**. The 16 read-only signals run automatically on a shared
+100 ms clock, independently of the alarm simulation. Start with a one-minute chart, 250 ms
+sampling, 1,000 ms publishing, and queue size 1. Use source timestamps.
+
+- **Waveforms** — Overlay `Sine`, `Cosine`, and `Triangle` on a −100 to +100 axis. Add
+  `Sawtooth` and `Square` to compare transitions. All five repeat every 20 s. Plot the Boolean
+  `Pulse` on a separate lane to mark each 10 s half-cycle.
+- **Process** — Plot `Setpoint`, `Temperature`, and `TemperatureNoisy` together in °C. The target
+  steps between 45 and 75 °C every 12 s. Watch the lag and overshoot alongside `HeaterOutput`
+  on a 0–100% axis and `HeaterEnabled` on a Boolean lane.
+- **Diagnostics** — Compare `Intermittent` with `Waveforms/Sine` and `Uncertain` with
+  `Waveforms/Cosine`. Each 12 s cycle has a 3 s Bad gap on the first trace and a separate
+  3 s Uncertain interval with numeric values on the second. Compare `Slow` (10 s holds)
+  with `Counter` (Int64, starts at 10 billion on restart, increments once per tick) to check
+  logging and notification spacing.
+
+For a missed-peak test, trend `Diagnostics/Spikes` twice. Queue size 1 keeps only the latest
+change, so the 1.5 s peaks are easy to see while the 200 ms peaks can disappear. Try 100 ms
+sampling and queue size 20 at the same publishing interval to retain short peaks.
+
+For Data Access clients, the analog items expose `EngineeringUnits` and `EURange`. Temperature
+signals use 30–90 °C and heater power uses 0–100%. `Slow` adds a calculation `Definition` and
+`ValuePrecision` of 0 for whole percentages. `HeaterEnabled` is a `TwoStateDiscreteType` with
+English labels “Heating” and “Off”. `Pulse` and `Counter` are plain Boolean and Int64 variables.
+
+String NodeIds follow the browse path, for example `Demo.Signals.Process.Temperature`.
+Resolve the namespace index from `urn:opc:eclipse:milo:opc-ua-demo-server:namespace:demo`.
+
 ## Configuration
 
 ### Server
