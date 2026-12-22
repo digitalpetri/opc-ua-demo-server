@@ -150,7 +150,12 @@ public class OpcUaTestServerBuilder {
     }
   }
 
-  private Config buildTestConfig() {
+  /**
+   * Build the same configuration for tests that assemble their own server lifecycle.
+   *
+   * @return the test configuration with an available port unless a port was specified.
+   */
+  public Config buildTestConfig() {
     var testDefaults = new HashMap<String, Object>();
 
     // Network configuration - use available port

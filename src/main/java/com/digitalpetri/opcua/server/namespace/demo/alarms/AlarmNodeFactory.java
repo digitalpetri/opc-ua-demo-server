@@ -56,14 +56,14 @@ final class AlarmNodeFactory {
   private final UaNodeContext nodeContext;
   private final UShort namespaceIndex;
 
-  private final Predicate<Session> canDisable;
+  private final Predicate<Session> canSetEnabled;
   private final OperatorActions defaultActions;
 
   AlarmNodeFactory(
-      UaNodeContext nodeContext, UShort namespaceIndex, Predicate<Session> canDisable) {
+      UaNodeContext nodeContext, UShort namespaceIndex, Predicate<Session> canSetEnabled) {
     this.nodeContext = nodeContext;
     this.namespaceIndex = namespaceIndex;
-    this.canDisable = canDisable;
+    this.canSetEnabled = canSetEnabled;
     this.defaultActions = new OperatorActions(this);
   }
 
@@ -78,15 +78,25 @@ final class AlarmNodeFactory {
   }
 
   static class OperatorActions implements ConditionMethodInterceptor {
-    private final Predicate<Session> canDisable;
+    private final Predicate<Session> canSetEnabled;
 
     OperatorActions(AlarmNodeFactory factory) {
-      canDisable = factory.canDisable;
+      canSetEnabled = factory.canSetEnabled;
+    }
+
+    // The simulation re-enables Conditions on leaving Manual. That internal call has no Session.
+    @Override
+    public Outcome onEnable(InvocationContext context) throws UaException {
+      return context.getSession().isEmpty() ? Outcome.PROCEED : requireControl(context);
     }
 
     @Override
     public Outcome onDisable(InvocationContext context) throws UaException {
-      if (context.getSession().filter(canDisable).isEmpty()) {
+      return requireControl(context);
+    }
+
+    private Outcome requireControl(InvocationContext context) throws UaException {
+      if (context.getSession().filter(canSetEnabled).isEmpty()) {
         throw new UaException(StatusCodes.Bad_UserAccessDenied);
       }
       return Outcome.PROCEED;

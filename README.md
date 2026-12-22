@@ -134,7 +134,7 @@ machine to narrow the scope. `Server` sees all enabled event producers.
 The plant starts in **Automatic** mode. Pump vibration and tank level each go High
 and return to normal, with one change every 45 seconds. Browse to
 **`Demo/Alarms/Simulation`** to read `Mode`, `Scenario`, `Phase`, `ElapsedSeconds`,
-`Paused` and `NextAction`. Use its Methods to change the shared simulation without
+`Paused`, `NextAction` and `CanControl`. Use its Methods to change the shared simulation without
 restarting the server.
 
 `Mode`, `Scenario` and `Phase` use custom OPC UA Enumerations. The examples below
@@ -162,9 +162,10 @@ To inspect a tank filling too far, try these calls on `Simulation` in one sessio
    Call `SetMode(Automatic)` when finished.
 
 Any session, including an anonymous one, can take control while the plant runs
-in Automatic mode. Other sessions can still subscribe, comment and acknowledge
-alarms. When the controlling session closes or expires, the plant returns to
-Automatic mode. Shelving timers always use real time.
+in Automatic mode. Other sessions read `CanControl` as false. They can still subscribe,
+comment and acknowledge alarms. The plant returns to Automatic mode when the
+controlling session closes, expires or goes 15 minutes without a successful Simulation
+command. Shelving timers always use real time.
 
 The [simulation guide](docs/design/alarm-simulation.md) covers all 11 scenarios, pump
 reset, communication loss and the 15 Conditions.

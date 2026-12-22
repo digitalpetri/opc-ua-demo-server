@@ -1,5 +1,6 @@
 package com.digitalpetri.opcua.server.namespace.demo.alarms;
 
+import static com.digitalpetri.opcua.server.namespace.demo.alarms.SimulationNodes.CONTROL_LEASE;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -9,12 +10,16 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.digitalpetri.opcua.server.DemoConfigLimits;
 import com.digitalpetri.opcua.server.OpcUaDemoServer;
 import com.digitalpetri.opcua.server.OpcUaTestClient;
 import com.digitalpetri.opcua.server.OpcUaTestServerBuilder;
+import com.digitalpetri.opcua.server.namespace.demo.DemoNamespace;
+import com.digitalpetri.opcua.server.namespace.demo.types.DemoTypesFragment;
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationMode;
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationPhase;
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationScenario;
+import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -27,6 +32,8 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaMethodNode;
@@ -34,14 +41,22 @@ import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
+import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.conditions.AlarmCondition;
 import org.eclipse.milo.opcua.sdk.server.conditions.ConditionManager;
+import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.methods.MethodInvocationHandler;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ShelvedStateMachineTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
+import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
+import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
@@ -52,6 +67,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.Argument;
 import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodRequest;
@@ -64,6 +80,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
+import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
+import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -88,6 +106,7 @@ class PlantSimulationIT {
 
   @TempDir Path directory;
   private OpcUaDemoServer server;
+  private OpcUaServer leaseServer;
   private OpcUaClient client;
   private OpcUaSubscription subscription;
 
@@ -98,10 +117,48 @@ class PlantSimulationIT {
             .withConfig(ConfigFactory.parseMap(Map.of("address-space.alarms.enabled", true)))
             .build();
     server.startup();
-    client = OpcUaTestClient.create(server.getServer());
+    connect(server.getServer());
+  }
+
+  private void connect(OpcUaServer target) throws Exception {
+    client = OpcUaTestClient.create(target);
     client.connect();
     subscription = new OpcUaSubscription(client, 20.0);
     subscription.create();
+  }
+
+  // Install the same plant with a clock the test controls, so a lease can end without waiting.
+  private void connectWithClock(LongSupplier nanoClock) throws Exception {
+    Config config = OpcUaTestServerBuilder.builder().buildTestConfig();
+    EndpointConfig endpoint =
+        EndpointConfig.newBuilder()
+            .setTransportProfile(TransportProfile.TCP_UASC_UABINARY)
+            .setBindAddress("localhost")
+            .setBindPort(config.getInt("bind-port"))
+            .setHostname("localhost")
+            .setSecurityPolicy(SecurityPolicy.None)
+            .setSecurityMode(MessageSecurityMode.None)
+            .addTokenPolicies(OpcUaServerConfig.USER_TOKEN_POLICY_ANONYMOUS)
+            .build();
+    leaseServer =
+        new OpcUaServer(
+            OpcUaServerConfig.builder()
+                .setApplicationUri("urn:eclipse:milo:test:lease-server")
+                .setEndpoints(Set.of(endpoint))
+                .setCertificateManager(new DefaultCertificateManager())
+                .setIdentityValidator(AnonymousIdentityValidator.INSTANCE)
+                .setLimits(new DemoConfigLimits())
+                .build(),
+            _ -> new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()));
+    leaseServer.getNamespaceTable().set(2, DemoNamespace.NAMESPACE_URI);
+
+    var namespace = new DemoNamespace(leaseServer, config);
+    leaseServer.addLifecycleParticipant(namespace);
+    leaseServer.addLifecycleParticipant(new DemoTypesFragment(leaseServer, namespace, true, false));
+    leaseServer.addLifecycleParticipant(new AlarmNodesFragment(leaseServer, namespace, nanoClock));
+    leaseServer.startup().get(10, TimeUnit.SECONDS);
+
+    connect(leaseServer);
   }
 
   // Finish the boot alarm so each isolated scenario starts with an empty retained set.
@@ -119,6 +176,7 @@ class PlantSimulationIT {
       if (client != null) client.disconnect();
     } finally {
       if (server != null) server.shutdown();
+      if (leaseServer != null) leaseServer.shutdown().get(10, TimeUnit.SECONDS);
     }
   }
 
@@ -181,7 +239,8 @@ class PlantSimulationIT {
         List.of(
             PUMP + ".CommandedState",
             TANK + ".TemperatureSetpoint",
-            BOILER + ".TemperatureSetpoint")) {
+            BOILER + ".TemperatureSetpoint",
+            SIM + ".CanControl")) {
       for (AttributeId attribute : List.of(AttributeId.AccessLevel, AttributeId.UserAccessLevel)) {
         assertEquals(
             AccessLevel.toValue(AccessLevel.READ_ONLY), read(id(name), attribute).value().value());
@@ -325,6 +384,38 @@ class PlantSimulationIT {
     assertTrue(root.refresh().isEmpty());
   }
 
+  // Part 9 §5.5.2. Quality describes the values behind the rest of the event. An event must not
+  // report the excursion from before the outage as Good once a fresh reading contradicts it.
+  @Test
+  void leavingAnOutageNeverReportsTheOldExcursionWithGoodQuality() throws Exception {
+    manual();
+    Events tank = monitor(id(TANK));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.TankFill));
+    step(60);
+    step(6);
+    assertTrue(tank.next().high());
+    assertTrue(tank.next().highHigh());
+    assertEquals(StatusCode.GOOD, simulation("SetCommsLoss", Variant.ofBoolean(true)));
+    setMode(SimulationMode.Off);
+
+    StatusCode noCommunication = StatusCode.of(StatusCodes.Bad_NoCommunication);
+    Event lost = tank.next();
+    assertEquals(noCommunication, lost.quality());
+    assertTrue(lost.active());
+
+    Event inactive = tank.next();
+    assertEquals(noCommunication, inactive.quality());
+    assertFalse(inactive.active());
+
+    Event restored = tank.next();
+    assertEquals(StatusCode.GOOD, restored.quality());
+    assertFalse(restored.active());
+    assertTrue(restored.retain());
+    Map<NodeId, Event> retained = tank.refresh();
+    assertEquals(Set.of(LEVEL), retained.keySet());
+    assertEquals(restored.eventId(), retained.get(LEVEL).eventId());
+  }
+
   // A stopped clock makes each intermediate quality observable without racing the next tick.
   @Test
   void restoringTheLinkDoesNotRepairAFailedTransmitter() throws Exception {
@@ -429,7 +520,7 @@ class PlantSimulationIT {
     assertEquals(StatusCode.GOOD, simulation("ResetTrip"));
     assertFalse(pump.next().active());
     assertEquals(StatusCode.GOOD, simulation("Recover"));
-    step(10);
+    step(20);
     assertEquals(SimulationPhase.Ready.getValue(), value(SIM + ".Phase"));
 
     assertEquals(StatusCode.GOOD, start(client, SimulationScenario.FeedLoss));
@@ -574,6 +665,132 @@ class PlantSimulationIT {
     assertEquals(INVALID, simulation("Step", Variant.ofUInt32(uint(1))));
   }
 
+  // The Methods already reject an observer. Its readings must say so and never suggest a call
+  // that will be denied. Both must follow a change of ownership on an existing monitored item.
+  @Test
+  void eachSessionSeesWhetherItCanControlThePlant() throws Exception {
+    connect();
+    BlockingQueue<Object> observed = monitorValue("CanControl");
+    BlockingQueue<Object> actions = monitorValue("NextAction");
+    assertEquals(true, observed.poll(10, TimeUnit.SECONDS));
+    assertNotNull(actions.poll(10, TimeUnit.SECONDS));
+
+    // A sampled item can miss a transient instruction intended only for the new owner.
+    // Also read as the observer at each publication during the claim.
+    Session observer = server.getServer().getSessionManager().getAllSessions().getFirst();
+    var hints = new LinkedBlockingQueue<Object>();
+    UaNode nextAction =
+        server
+            .getServer()
+            .getAddressSpaceManager()
+            .getManagedNode(id(SIM + ".NextAction"))
+            .orElseThrow();
+    nextAction.addAttributeObserver((node, attribute, _) -> {
+      if (attribute == AttributeId.Value) {
+        DataValue hint = (DataValue) node.getAttribute(() -> Optional.of(observer), attribute);
+        hints.add(hint.value().value());
+      }
+    });
+
+    OpcUaClient owner = OpcUaTestClient.create(server.getServer());
+    owner.connect();
+    try {
+      assertEquals(
+          StatusCode.GOOD,
+          call(owner, id(SIM), id(SIM + ".SetMode"), Variant.ofEnum(SimulationMode.Manual)));
+      assertEquals(false, observed.poll(10, TimeUnit.SECONDS));
+      assertControl(client, false);
+      assertControl(owner, true);
+
+      String ownerAction = read(owner, "NextAction").value().value().toString();
+      String observerAction = value(SIM + ".NextAction").toString();
+      assertTrue(ownerAction.contains("Call Start"), ownerAction);
+      assertTrue(observerAction.contains("CanControl"), observerAction);
+      assertFalse(observerAction.contains("Call Start"), observerAction);
+      assertTrue(hints.contains(observerAction));
+      assertFalse(hints.contains(ownerAction));
+      assertEquals(observerAction, actions.poll(10, TimeUnit.SECONDS));
+      assertEquals(
+          StatusCode.of(StatusCodes.Bad_UserAccessDenied),
+          start(client, SimulationScenario.Vibration));
+
+      assertEquals(
+          StatusCode.GOOD,
+          call(owner, id(SIM), id(SIM + ".SetMode"), Variant.ofEnum(SimulationMode.Automatic)));
+      assertEquals(true, observed.poll(10, TimeUnit.SECONDS));
+      assertControl(client, true);
+      assertControl(owner, true);
+      assertEquals(
+          read(owner, "NextAction").value().value(), read(client, "NextAction").value().value());
+    } finally {
+      owner.disconnect();
+    }
+  }
+
+  // An abandoned but connected client must not hold the public plant. Neither failed commands
+  // nor Condition actions show that anyone is still operating the simulation.
+  @Test
+  void onlySuccessfulSimulationCommandsRenewTheControlLease() throws Exception {
+    var clock = new AtomicLong();
+    connectWithClock(clock::get);
+    OpcUaClient observer = OpcUaTestClient.create(leaseServer);
+    observer.connect();
+    try {
+      setMode(SimulationMode.Manual);
+      assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
+      Event vibration = monitor(id(PUMP)).refresh().get(VIBRATION);
+
+      clock.addAndGet(CONTROL_LEASE.minusMinutes(1).toNanos());
+      assertControl(observer, false);
+      assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
+
+      clock.addAndGet(CONTROL_LEASE.minusMinutes(1).toNanos());
+      assertControl(observer, false);
+      assertEquals(INVALID, simulation("ResetTrip"));
+      assertEquals(
+          StatusCode.GOOD, action(vibration, NodeIds.AcknowledgeableConditionType_Acknowledge));
+      assertEquals(StatusCode.GOOD, call(client, VIBRATION, NodeIds.ConditionType_Disable));
+
+      clock.addAndGet(TimeUnit.MINUTES.toNanos(1));
+      assertControl(observer, true);
+      assertFalse(read(observer, "NextAction").value().value().toString().contains("Call Start"));
+      awaitValue("Mode", SimulationMode.Automatic);
+      assertEquals(false, value(SIM + ".Paused"));
+      assertTrue(
+          monitor(id(PUMP)).refresh().get(VIBRATION).active(),
+          "Expiry must re-enable a Condition disabled by the previous controller");
+    } finally {
+      observer.disconnect();
+    }
+  }
+
+  // Neither Off nor a paused cycle advances the plant. The lease must end there too, whether a
+  // tick or another visitor's command discovers it first.
+  @Test
+  void expiredControlReturnsStationaryScenesToAutomatic() throws Exception {
+    var clock = new AtomicLong();
+    connectWithClock(clock::get);
+    setMode(SimulationMode.Off);
+    clock.addAndGet(CONTROL_LEASE.toNanos());
+    awaitValue("Mode", SimulationMode.Automatic);
+    assertEquals(SimulationPhase.Running.getValue(), value(SIM + ".Phase"));
+
+    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
+    step(60);
+    clock.addAndGet(CONTROL_LEASE.toNanos());
+    OpcUaClient visitor = OpcUaTestClient.create(leaseServer);
+    visitor.connect();
+    try {
+      assertEquals(
+          StatusCode.GOOD,
+          call(visitor, id(SIM), id(SIM + ".SetMode"), Variant.ofEnum(SimulationMode.Automatic)));
+      assertEquals(false, value(SIM + ".Paused"));
+      assertTrue(((Number) value(SIM + ".ElapsedSeconds")).intValue() >= 60);
+    } finally {
+      visitor.disconnect();
+    }
+  }
+
   // Competing claims must be serialized with the actual mode change.
   @Test
   void onlyOneSessionCanTakeControlOfThePlant() throws Exception {
@@ -645,6 +862,9 @@ class PlantSimulationIT {
           StatusCode.GOOD,
           action(pump.refresh().get(VIBRATION), NodeIds.AcknowledgeableConditionType_Acknowledge));
       assertEquals(StatusCode.GOOD, call(owner, VIBRATION, NodeIds.ConditionType_Disable));
+      assertEquals(
+          StatusCode.of(StatusCodes.Bad_UserAccessDenied),
+          call(client, VIBRATION, NodeIds.ConditionType_Enable));
       assertFalse(alarm(VIBRATION).isEnabled());
     } finally {
       owner.disconnect();
@@ -678,6 +898,33 @@ class PlantSimulationIT {
   private DataValue read(NodeId id, AttributeId attribute) throws Exception {
     var request = new ReadValueId(id, attribute.uid(), null, null);
     return client.read(0.0, TimestampsToReturn.Neither, List.of(request)).getResults()[0];
+  }
+
+  private static DataValue read(OpcUaClient client, String name) throws Exception {
+    return client.readValue(0.0, TimestampsToReturn.Both, id(SIM + "." + name));
+  }
+
+  private static void assertControl(OpcUaClient client, boolean expected) throws Exception {
+    var executable =
+        new ReadValueId(id(SIM + ".SetMode"), AttributeId.UserExecutable.uid(), null, null);
+    assertEquals(expected, read(client, "CanControl").value().value());
+    assertEquals(
+        expected,
+        client
+            .read(0.0, TimestampsToReturn.Neither, List.of(executable))
+            .getResults()[0]
+            .value()
+            .value());
+  }
+
+  private BlockingQueue<Object> monitorValue(String name) throws Exception {
+    var values = new LinkedBlockingQueue<Object>();
+    OpcUaMonitoredItem item = OpcUaMonitoredItem.newDataItem(id(SIM + "." + name));
+    item.setDataValueListener((_, data) -> values.add(data.value().value()));
+    subscription.addMonitoredItems(List.of(item));
+    subscription.synchronizeMonitoredItems();
+    assertTrue(item.getCreateResult().orElseThrow().isGood());
+    return values;
   }
 
   private Object value(String path) throws Exception {

@@ -40,6 +40,9 @@ final class TankModel implements EquipmentModel {
   private static final StatusCode SENSOR_FAILURE = StatusCode.of(StatusCodes.Bad_SensorFailure);
   private static final StatusCode COMMUNICATION_ERROR =
       StatusCode.of(StatusCodes.Bad_CommunicationError);
+  private static final StatusCode NO_COMMUNICATION = StatusCode.of(StatusCodes.Bad_NoCommunication);
+  private static final StatusCode WAITING_FOR_INITIAL_DATA =
+      StatusCode.of(StatusCodes.Bad_WaitingForInitialData);
 
   private static final double DEFAULT_TEMPERATURE_SETPOINT = 45.0;
 
@@ -192,25 +195,33 @@ final class TankModel implements EquipmentModel {
   public void evaluate(PlantSimulation.Sample sample) {
     // Part 9 §5.14.2. Loss of remote input changes the local Condition's Quality.
     // Never feed a missing value into a limit or clear an outstanding diagnostic.
-    StatusCode plcQuality =
-        sample.offline() ? StatusCode.of(StatusCodes.Bad_NoCommunication) : StatusCode.GOOD;
-    StatusCode levelQuality =
-        !sample.offline() && sample.sensorFailed() ? SENSOR_FAILURE : plcQuality;
-    temperatureAlarm.setQuality(plcQuality);
-    transmitterAlarm.setQuality(plcQuality);
-    levelAlarm.setQuality(levelQuality);
-    levelRateAlarm.setQuality(
-        sample.ratePending() ? StatusCode.of(StatusCodes.Bad_WaitingForInitialData) : levelQuality);
+    if (sample.offline()) {
+      conditions().forEach(condition -> condition.setQuality(NO_COMMUNICATION));
+      return;
+    }
 
-    if (!sample.offline()) {
-      temperatureAlarm.evaluate(sample.tankTemperature() - DEFAULT_TEMPERATURE_SETPOINT);
-      transmitterAlarm.evaluate(!sample.sensorFailed(), true);
-      if (!sample.sensorFailed()) {
-        levelAlarm.evaluate(sample.level());
-        if (!sample.ratePending()) {
-          levelRateAlarm.evaluate(sample.levelRate());
-        }
-      }
+    // Each call can generate an event. Evaluate a fresh input before restoring Quality so that
+    // no event reports the state from before the gap as Good.
+    temperatureAlarm.evaluate(sample.tankTemperature() - DEFAULT_TEMPERATURE_SETPOINT);
+    temperatureAlarm.setQuality(StatusCode.GOOD);
+
+    transmitterAlarm.evaluate(!sample.sensorFailed(), true);
+    transmitterAlarm.setQuality(StatusCode.GOOD);
+
+    if (sample.sensorFailed()) {
+      levelAlarm.setQuality(SENSOR_FAILURE);
+      levelRateAlarm.setQuality(SENSOR_FAILURE);
+      return;
+    }
+
+    levelAlarm.evaluate(sample.level());
+    levelAlarm.setQuality(StatusCode.GOOD);
+
+    if (sample.ratePending()) {
+      levelRateAlarm.setQuality(WAITING_FOR_INITIAL_DATA);
+    } else {
+      levelRateAlarm.evaluate(sample.levelRate());
+      levelRateAlarm.setQuality(StatusCode.GOOD);
     }
   }
 }

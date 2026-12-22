@@ -8,6 +8,7 @@ import com.digitalpetri.opcua.server.namespace.demo.alarms.PlantSimulation.Sampl
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationMode;
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationPhase;
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationScenario;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class PlantSimulationTest {
@@ -127,6 +128,52 @@ class PlantSimulationTest {
     assertEquals(22, advance(4).drum());
     assertEquals(23, advance(1).drum());
     assertEquals(SimulationPhase.Ready, advance(27).phase());
+  }
+
+  // Steam draw does not stop when an operator asks for a restart. Recovering just above Low
+  // must not avoid the alarm while the pump is still stopped.
+  @Test
+  void drumKeepsFallingUntilTheRestartedPumpSuppliesFeed() {
+    assertTrue(plant.start(SimulationScenario.PumpStall));
+    assertEquals(35, advance(15).drum());
+    assertTrue(plant.recover());
+    assertEquals(26, advance(9).drum());
+    assertFalse(plant.sample().running());
+    assertEquals(25, advance(1).drum());
+    assertTrue(plant.sample().running());
+    assertEquals(26, advance(1).drum());
+    assertEquals(SimulationPhase.Ready, advance(24).phase());
+
+    assertTrue(plant.start(SimulationScenario.PumpStall));
+    assertEquals(21, advance(29).drum());
+    assertTrue(plant.recover());
+    assertEquals(18, advance(10).drum(), "The steam load cut must still limit the fall");
+  }
+
+  // Both readings are published. A flat tank level is only believable if makeup equals draw.
+  @Test
+  void makeupMatchesPumpLoadWheneverAnIncidentLeavesTankLevelSteady() {
+    for (SimulationScenario scenario :
+        List.of(
+            SimulationScenario.Vibration,
+            SimulationScenario.FeedLoss,
+            SimulationScenario.PumpStall)) {
+      assertTrue(plant.start(scenario));
+      assertMakeupMatchesLoad(40);
+      plant.resetTrip();
+      assertTrue(plant.recover());
+      assertMakeupMatchesLoad(60);
+      assertEquals(SimulationPhase.Ready, plant.sample().phase());
+    }
+  }
+
+  private void assertMakeupMatchesLoad(int seconds) {
+    for (int second = 0; second <= seconds; second++) {
+      Sample sample = plant.sample();
+      assertEquals(70, sample.level());
+      assertEquals(sample.load(), sample.valve(), sample.scenario() + " at " + second);
+      plant.advance();
+    }
   }
 
   // A sudden motor stop or restart is not a winding temperature rate alarm.

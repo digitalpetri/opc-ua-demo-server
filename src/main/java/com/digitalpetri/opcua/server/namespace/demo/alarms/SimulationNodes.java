@@ -7,7 +7,10 @@ import com.digitalpetri.opcua.server.namespace.demo.alarms.PlantSimulation.Sampl
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationMode;
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationPhase;
 import com.digitalpetri.opcua.server.namespace.demo.types.SimulationScenario;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.LongSupplier;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
 import org.eclipse.milo.opcua.sdk.server.AccessContext;
 import org.eclipse.milo.opcua.sdk.server.Session;
@@ -19,12 +22,14 @@ import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilters;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
@@ -36,6 +41,16 @@ import org.jspecify.annotations.Nullable;
 
 /** Runtime controls for one shared plant. All mutations pass through the fragment's tick lock. */
 final class SimulationNodes {
+
+  /** How long a session keeps control after its last successful Simulation command. */
+  static final Duration CONTROL_LEASE = Duration.ofMinutes(15);
+
+  private static final String OBSERVER_ACTION =
+      "Another session controls the plant. You can still acknowledge alarms. "
+          + "Wait for CanControl to become true before calling a Simulation Method.";
+
+  private static final String RESUMING_ACTION =
+      "The previous session's control has ended. The plant is returning to Automatic mode.";
 
   @FunctionalInterface
   interface Command {
@@ -52,9 +67,13 @@ final class SimulationNodes {
     boolean invoke(Variant[] inputs) throws UaException;
   }
 
+  /** The controlling session and the monotonic time of its last successful command. */
+  private record Control(Session session, long renewedAt) {}
+
   private final AlarmNodeFactory factory;
   private final List<EquipmentModel> models;
   private final CommandHandler commands;
+  private final LongSupplier nanoClock;
   private final NodeId id;
   private final UaVariableNode mode;
   private final UaVariableNode scenario;
@@ -62,26 +81,30 @@ final class SimulationNodes {
   private final UaVariableNode elapsed;
   private final UaVariableNode paused;
   private final UaVariableNode nextAction;
+  private final UaVariableNode canControl;
 
-  // Only the controller reference and immutable mode are consulted outside tickLock.
+  // Only the control record and immutable mode are consulted outside tickLock.
   private volatile PlantSimulation plant = new PlantSimulation(SimulationMode.Automatic);
-  private volatile @Nullable Session controller;
+  private volatile @Nullable Control control;
   private @Nullable Sample lastPublished;
 
   SimulationNodes(
       AlarmNodeFactory factory,
       NodeId parent,
       List<EquipmentModel> models,
-      CommandHandler commands) {
+      CommandHandler commands,
+      LongSupplier nanoClock) {
     this.factory = factory;
     this.models = models;
     this.commands = commands;
+    this.nanoClock = nanoClock;
 
     UaObjectNode simulation = factory.areaNode(parent, "Simulation");
     factory.addComponent(simulation, parent);
     simulation.setDescription(
         LocalizedText.english(
-            "SetMode changes the shared plant. Select Automatic to release control."));
+            "SetMode changes the shared plant. Select Automatic to release control. "
+                + "Control also ends 15 minutes after the last successful command."));
     id = simulation.getNodeId();
 
     NamespaceTable namespaces = factory.nodeContext().getNamespaceTable();
@@ -98,6 +121,10 @@ final class SimulationNodes {
             id, "ElapsedSeconds", NodeIds.UInt32, Variant.ofUInt32(uint(initial.elapsed())));
     paused = factory.booleanVariable(id, "Paused", initial.paused());
     nextAction = factory.stringVariable(id, "NextAction", initial.nextAction());
+    canControl = factory.booleanVariable(id, "CanControl", true);
+    canControl.setDescription(
+        LocalizedText.english("Whether the reading session can call the Simulation Methods."));
+    installSessionValues();
 
     // The advertised choices also constrain the corresponding Method. None is a valid
     // Scenario reading, but it cannot be started.
@@ -148,65 +175,147 @@ final class SimulationNodes {
         inputs -> plant.recover());
   }
 
-  boolean canDisable(Session session) {
-    return controller == session && !session.isClosed() && plant.mode() == SimulationMode.Manual;
+  // Both Variables answer for the session that reads or samples them, using the same rule as
+  // the Methods. The stored values supply the timestamps and answer internal reads.
+  private void installSessionValues() {
+    canControl
+        .getFilterChain()
+        .addLast(
+            AttributeFilters.getValue(context -> {
+              var stored = (DataValue) context.getAttribute(AttributeId.Value);
+              return context
+                  .getSession()
+                  .map(session -> withValue(stored, Variant.ofBoolean(canControl(session))))
+                  .orElse(stored);
+            }));
+
+    nextAction
+        .getFilterChain()
+        .addLast(
+            AttributeFilters.getValue(context -> {
+              // Control can change while the stored hint is read. Check it on both sides so that a
+              // claim or release in progress never pairs one scene's hint with another's control.
+              Optional<String> message = context.getSession().flatMap(this::controlMessage);
+              var stored = (DataValue) context.getAttribute(AttributeId.Value);
+              return message
+                  .or(() -> context.getSession().flatMap(this::controlMessage))
+                  .map(text -> withValue(stored, Variant.ofString(text)))
+                  .orElse(stored);
+            }));
+  }
+
+  /** The message that replaces the scene's hint while {@code session} cannot act on it. */
+  private Optional<String> controlMessage(Session session) {
+    Control current = control;
+    if (current == null) {
+      return Optional.empty();
+    }
+    if (hasEnded(current)) {
+      return Optional.of(RESUMING_ACTION);
+    }
+    return current.session() == session ? Optional.empty() : Optional.of(OBSERVER_ACTION);
+  }
+
+  private static DataValue withValue(DataValue stored, Variant value) {
+    return stored.copy(builder -> builder.setValue(value));
+  }
+
+  /** Whether {@code session} controls a Manual plant and can enable or disable its Conditions. */
+  boolean canSetEnabled(Session session) {
+    Control current = control;
+    return current != null
+        && current.session() == session
+        && !hasEnded(current)
+        && plant.mode() == SimulationMode.Manual;
   }
 
   private boolean canControl(Session session) {
-    Session owner = controller;
-    return owner == null || owner == session || owner.isClosed();
+    Control current = control;
+    return current == null || current.session() == session || hasEnded(current);
+  }
+
+  // A channel reconnect keeps its Session, so it neither ends nor renews control.
+  private boolean hasEnded(Control current) {
+    return current.session().isClosed()
+        || nanoClock.getAsLong() - current.renewedAt() >= CONTROL_LEASE.toNanos();
   }
 
   void execute(Session session, Command command) throws UaException {
     if (session.isClosed()) {
       throw new UaException(StatusCodes.Bad_SessionClosed);
     }
-    releaseClosedController();
-    if (controller != null && controller != session) {
+    releaseEndedControl();
+    Control current = control;
+    if (current != null && current.session() != session) {
       throw new UaException(StatusCodes.Bad_UserAccessDenied);
     }
 
     if (!command.apply()) {
       throw new UaException(StatusCodes.Bad_InvalidState);
     }
-    controller = plant.mode() == SimulationMode.Automatic && !plant.paused() ? null : session;
-    publish();
+
+    boolean released = plant.mode() == SimulationMode.Automatic && !plant.paused();
+    completeCommand(released ? null : new Control(session, nanoClock.getAsLong()));
   }
 
   void advance() {
-    if (!releaseClosedController() && plant.advance()) {
+    if (!releaseEndedControl() && plant.advance()) {
       publish();
     }
   }
 
-  // Check even when paused or off. A channel reconnect keeps its Session and the current scene.
-  private boolean releaseClosedController() {
-    Session owner = controller;
-    if (owner == null || !owner.isClosed()) {
+  // Check even when paused or off, so an abandoned scene always returns to Automatic.
+  private boolean releaseEndedControl() {
+    Control current = control;
+    if (current == null || !hasEnded(current)) {
       return false;
     }
-    controller = null;
-    return setMode(SimulationMode.Automatic);
+    setMode(SimulationMode.Automatic);
+    completeCommand(null);
+    return true;
+  }
+
+  // Claim control before publishing the new scene and release it only afterwards. Other sessions
+  // then never see a hint for a scene that they cannot operate or that is about to end.
+  private void completeCommand(@Nullable Control next) {
+    if (next != null) {
+      setControl(next);
+    }
+
+    publish();
+    if (plant.mode() != SimulationMode.Manual) {
+      restoreDisabledConditions();
+    }
+
+    if (next == null) {
+      setControl(null);
+    }
+  }
+
+  private void setControl(@Nullable Control next) {
+    Control previous = control;
+    control = next;
+
+    Session previousSession = previous != null ? previous.session() : null;
+    Session nextSession = next != null ? next.session() : null;
+    if (previousSession != nextSession) {
+      // The readings of every other session change now. Give them a matching SourceTimestamp.
+      factory.setValue(canControl, Variant.ofBoolean(next == null));
+    }
   }
 
   private boolean setMode(SimulationMode requested) {
-    SimulationMode previous = plant.mode();
-    if (previous != requested) {
+    if (plant.mode() != requested) {
       plant = new PlantSimulation(requested);
     } else if (requested == SimulationMode.Automatic) {
       // Selecting Automatic resumes a paused load cycle without restarting it.
       plant.setPaused(false);
     }
-
-    publish();
-    if (previous == SimulationMode.Manual && requested != SimulationMode.Manual) {
-      restoreDisabledConditions();
-    }
     return true;
   }
 
-  // Only the manual controller can disable a Condition. On exit, re-enable it through Milo's
-  // own Method after evaluating the destination inputs. Never fabricate a retraction or Ack.
+  // Only the manual controller can enable or disable a Condition. On exit, re-enable it through
+  // Milo's own Method after evaluating the destination inputs. Never fabricate a retraction or Ack.
   private void restoreDisabledConditions() {
     for (EquipmentModel model : models) {
       for (Condition condition : model.conditions()) {

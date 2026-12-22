@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.Reference.Direction;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceFilter;
@@ -61,6 +62,7 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
   private final AddressSpaceFilter filter;
 
   private final DemoNamespace namespace;
+  private final LongSupplier nanoClock;
   private volatile @Nullable SimulationNodes simulation;
 
   private final List<EquipmentModel> models = new ArrayList<>();
@@ -73,8 +75,14 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
   private boolean running;
 
   public AlarmNodesFragment(OpcUaServer server, DemoNamespace namespace) {
+    this(server, namespace, System::nanoTime);
+  }
+
+  /** Create the plant with a monotonic clock that tests can advance past the control lease. */
+  AlarmNodesFragment(OpcUaServer server, DemoNamespace namespace, LongSupplier nanoClock) {
     super(server, namespace);
     this.namespace = namespace;
+    this.nanoClock = nanoClock;
 
     filter = SimpleAddressSpaceFilter.create(getNodeManager()::containsNode);
 
@@ -178,7 +186,7 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
             Direction.INVERSE));
 
     var factory =
-        new AlarmNodeFactory(getNodeContext(), namespace.getNamespaceIndex(), this::canDisable);
+        new AlarmNodeFactory(getNodeContext(), namespace.getNamespaceIndex(), this::canSetEnabled);
 
     // The Plant hangs off the Alarms folder in the browse tree and off the Server Object in the
     // notifier hierarchy, so its two parent References point at different Nodes. Areas below it
@@ -209,7 +217,7 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
       }
     }
 
-    return new SimulationNodes(factory, alarmsFolder.getNodeId(), models, this::execute);
+    return new SimulationNodes(factory, alarmsFolder.getNodeId(), models, this::execute, nanoClock);
   }
 
   /** The Conditions of every model currently in the plant. */
@@ -281,9 +289,9 @@ public final class AlarmNodesFragment extends DemoAddressSpaceFragment {
   }
 
   // Milo calls this under the Condition lock. Never take tickLock here.
-  private boolean canDisable(Session session) {
+  private boolean canSetEnabled(Session session) {
     SimulationNodes nodes = simulation;
-    return nodes != null && nodes.canDisable(session);
+    return nodes != null && nodes.canSetEnabled(session);
   }
 
   private void execute(Session session, SimulationNodes.Command command) throws UaException {

@@ -31,6 +31,7 @@ final class PlantSimulation {
   private static final double NORMAL_WINDING = 72.0;
   private static final double NORMAL_LEVEL = 70.0;
   private static final double NORMAL_DRUM = 50.0;
+  private static final double MINIMUM_DRUM = 18.0;
 
   /** All four machines consume the same immutable sample before any alarm is evaluated. */
   record Sample(
@@ -226,14 +227,7 @@ final class PlantSimulation {
     phase = SimulationPhase.Recovering;
     recoverySeconds = 0;
     recoveryLoad = load;
-
-    if (level > NORMAL_LEVEL) {
-      valve = 0;
-    } else if (level < NORMAL_LEVEL) {
-      valve = 100;
-    } else {
-      valve = 50;
-    }
+    valve = makeupPosition();
     return true;
   }
 
@@ -296,6 +290,7 @@ final class PlantSimulation {
     switch (scenario) {
       case Vibration -> {
         load = ramp(NORMAL_LOAD, 100, elapsed, 15);
+        valve = makeupPosition();
         holdAt(15);
       }
       case TankFill -> {
@@ -309,6 +304,7 @@ final class PlantSimulation {
           tripped = scenario == SimulationScenario.FeedLoss;
         }
         load = 0;
+        valve = makeupPosition();
         drum = NORMAL_DRUM - elapsed;
         holdAt(32);
       }
@@ -374,11 +370,14 @@ final class PlantSimulation {
     recoverySeconds++;
 
     if (feedInterrupted()) {
-      if (recoverySeconds < START_DELAY) {
-        return;
+      if (recoverySeconds >= START_DELAY) {
+        load = NORMAL_LOAD;
       }
-      load = NORMAL_LOAD;
-      if (recoverySeconds > START_DELAY) {
+
+      // Steam draw continues without feed until the end of the start delay.
+      if (recoverySeconds <= START_DELAY) {
+        drum = Math.max(MINIMUM_DRUM, drum - 1);
+      } else {
         drum = Math.min(NORMAL_DRUM, drum + 1);
       }
     } else {
@@ -386,13 +385,27 @@ final class PlantSimulation {
       level = Math.clamp(NORMAL_LEVEL, level - 0.5, level + 0.5);
       faultSeconds = Math.max(0, faultSeconds - 1);
     }
+    valve = makeupPosition();
 
     if (load == NORMAL_LOAD && level == NORMAL_LEVEL && drum == NORMAL_DRUM && faultSeconds == 0) {
       scenario = SimulationScenario.None;
       phase = SimulationPhase.Ready;
       elapsed = 0;
-      valve = 50;
     }
+  }
+
+  // Makeup matches pump draw at normal level. Otherwise it drains or refills the tank.
+  private double makeupPosition() {
+    if (level > NORMAL_LEVEL) {
+      return 0;
+    }
+    return level < NORMAL_LEVEL ? 100 : load;
+  }
+
+  private boolean starting() {
+    return feedInterrupted()
+        && phase == SimulationPhase.Recovering
+        && recoverySeconds < START_DELAY;
   }
 
   private boolean feedInterrupted() {
@@ -411,8 +424,6 @@ final class PlantSimulation {
           case RESTORING -> SimulationPhase.Recovering;
         };
 
-    boolean starting =
-        feedInterrupted() && phase == SimulationPhase.Recovering && recoverySeconds < START_DELAY;
     boolean ratePending =
         link == Link.RESTORING
             || (scenario == SimulationScenario.SensorFault && phase == SimulationPhase.Recovering);
@@ -428,7 +439,7 @@ final class PlantSimulation {
         winding,
         windingRate,
         tripped,
-        starting,
+        starting(),
         drum,
         level,
         levelRate,
@@ -455,7 +466,10 @@ final class PlantSimulation {
       return clock + "The next valid level sample restores rate quality.";
     }
     if (phase == SimulationPhase.Recovering) {
-      return clock + "The plant is returning to Ready.";
+      return clock
+          + (starting()
+              ? "P-101 is restarting. Drum level can fall until feed returns."
+              : "The plant is returning to Ready.");
     }
     if (phase == SimulationPhase.Running) {
       return clock + progression();

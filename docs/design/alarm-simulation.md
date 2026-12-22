@@ -40,7 +40,11 @@ their argument types with the Variables that report the selected mode and scenar
 | `AvailableScenarios` | `SimulationScenario[]` | All incidents accepted by Start. Excludes None. |
 | `ElapsedSeconds` | `UInt32` | Process clock in simulated seconds |
 | `Paused` | `Boolean` | Whether the clock is paused |
-| `NextAction` | `String` | A human-readable hint about the next change or command |
+| `NextAction` | `String` | A hint about the next change or command. Tells an observer that another session has control. |
+| `CanControl` | `Boolean` | Whether the reading session can call the Simulation Methods |
+
+`CanControl` and `NextAction` depend on the session that reads or monitors them. Two clients
+can see different values at the same time.
 
 Follow the Variable's DataType or the Method's InputArguments to the same concrete
 subtype of Enumeration, for example `Demo.Types.SimulationMode` in the demo namespace.
@@ -85,19 +89,30 @@ Commands never queue a fault for later.
 On the [public server][readme], any session can take control of the shared plant,
 including an anonymous session. Selecting Manual, selecting Off or pausing the
 automatic cycle takes control. Control ends when the session resumes Automatic
-mode, closes or expires.
+mode, closes, expires or goes 15 minutes without a successful Simulation command.
 
-Other sessions see UserExecutable false on Simulation Methods. Their calls return
-`Bad_UserAccessDenied`. They can still subscribe, refresh, comment, acknowledge,
-confirm and shelve where supported. All see the same operator actions.
+Other sessions read `CanControl` as false and see UserExecutable false on Simulation
+Methods. Their calls return `Bad_UserAccessDenied`. They can still subscribe, refresh,
+comment, acknowledge, confirm and shelve where supported. All see the same operator
+actions. Monitor `CanControl` to learn when the plant is free.
 
-A channel reconnect that preserves the Session keeps control. On the first tick
-or command after session closure, a paused automatic cycle resumes in place.
-If the plant was in Manual or Off, it starts a new cycle in Automatic mode.
-An open session can hold a scene indefinitely.
+Each successful Simulation command restarts the 15-minute timer. To extend a Manual
+or Off session without changing the scene, repeat `SetMode` with the current mode.
+To keep an automatic cycle paused, repeat `SetPaused(true)`. Calling
+`SetMode(Automatic)` resumes the cycle and releases control. Rejected commands,
+reads, subscriptions and Condition actions do not renew control. The timer uses
+real time and continues while the plant is paused or Off.
+
+A channel reconnect that preserves the Session keeps control without renewing it.
+A client that disconnects cleanly gives up control at once. After a crash or network
+loss the Session lasts until its timeout, which this server limits to five minutes.
+
+On the first tick or command after control ends, a paused automatic cycle resumes in
+place. If the plant was in Manual or Off, it starts a new cycle in Automatic mode.
+`NextAction` reports the pending return to Automatic during this brief interval.
 Use a dedicated server for a lab that needs isolation.
 
-Only the controlling session in Manual can Disable a Condition. Leaving Manual
+Only the controlling session in Manual can Enable or Disable a Condition. Leaving Manual
 automatically re-enables disabled Conditions using the destination inputs. Changing
 mode can cause real transitions, including a return to normal or a new activation.
 It never issues an acknowledgement or confirmation. To inspect an incident exactly
@@ -137,6 +152,8 @@ plant leaves CTT untouched. Use Plant for a scoped subscription when both run.
 TK-200 holds treated makeup water upstream of a buffered feed system. PLC-01 reports
 the tank instruments. P-101 feeds B-100. Steam demand changes pump load and tank draw.
 Loss of tank telemetry affects only the measurements. Loss of feed reduces drum inventory.
+During Vibration, FeedLoss and PumpStall, the makeup valve follows pump load to
+hold the tank level at 70%.
 
 At the manual baseline, P-101 runs with matching command, B-100 has 50% drum level,
 36 bar and 300 °C, and TK-200 holds 70% at 45 °C. Instruments are healthy and both
@@ -186,7 +203,7 @@ a ramp, or wait for Holding. Commands are valid while paused.
 | --- | --- | --- |
 | `Vibration` (1) | Ramp pump load from 50% to 100% in 15 s. Hold at 5.2 mm/s. | TimedShelve for 15,000 ms and wait. Try OneShotShelve, then Recover to unload. |
 | `TankFill` (2) | Makeup valve sticks. From 70% add 0.5 points/s to 85% at 30 s, then ⅓ point/s to 95% at 60 s. Independent isolation stops filling at 97% at 66 s. | Recover at High to prevent HighHigh, or wait and observe both non-exclusive bits. Drain at 0.5 points/s to 70%. |
-| `FeedLoss` (3) | Electrical overload trips P-101 immediately. Feedback and run demand drop together. Vibration coasts down from its actual value. Drum inventory falls from 50% by one point/s. Low at 30 s triggers a simulated steam load cut and firing runback. Remaining draw stops at 18%. | Acknowledge the trip. Call ResetTrip. Verify the pump stays stopped. Recover starts a 10 s delay before feed returns, then refills the drum at one point/s. |
+| `FeedLoss` (3) | Electrical overload trips P-101 immediately. Feedback and run demand drop together. Vibration coasts down from its actual value. Drum inventory falls from 50% by one point/s. Low at 30 s triggers a simulated steam load cut and firing runback. Remaining draw stops at 18%. | Acknowledge the trip. Call ResetTrip. Verify the pump stays stopped. Recover starts a 10 s delay before feed returns. The drum keeps falling toward 18% during the delay, then refills at one point/s. An early Recover can still reach Low. |
 | `SensorFault` (4) | Fail the level transmitter. Hold the instrument diagnostic and invalidate level and rate only. | Interrupt and restore PLC I/O while the sensor remains failed. Verify temperature recovers independently. Recover repairs the sensor. |
 | `CoolingLoss` (5) | Winding temperature rises 7.2 °C/min for 30 s. Bearing temperature reaches 85 °C. | At 31 s compare the cleared rate alarm with the active bearing alarm. |
 | `PumpStall` (6) | P-101 loses running feedback while commanded on. Drum level falls as in FeedLoss. | Compare the mismatch with a latched overload. Recover directly, without ResetTrip. |
@@ -324,8 +341,11 @@ unavailable input from the status value reported in each alarm's Quality field
 
 Treat the alarms as locally evaluated. While an input is unavailable hold the last
 alarm state. Avoid a false clear, invented sensor fault or rate spike. A quality
-change alone generates an event only for a retained Condition. Publish fresh data
-before restoring quality. Quality and limit changes can generate separate events.
+change alone generates an event only for a retained Condition. Publish fresh data and
+evaluate it before restoring quality. Quality and limit changes can generate separate
+events. If the alarm clears as communication returns, the Inactive event still carries
+the bad quality. A Good event follows if the Condition is still retained. No event
+reports the old excursion as Good.
 
 ## Implementation and verification
 
@@ -343,9 +363,10 @@ drains in-flight work and unregisters Conditions. Late calls return `Bad_Shutdow
 The [model tests][model-tests] follow ten cycles across the deadbands, hold each
 scenario for five minutes and check early intervention. The [UA tests][client-tests]
 drive Methods from clients, including 40 transitions over ten stepped load cycles. They
-cover session handoff, scoped refresh, operator actions, bad quality, real shelving
-timers and shutdown. The [plant tests][tests] check the notifier tree and which
-Conditions activate in each scenario.
+cover session handoff, lease expiry with a simulated clock, scoped refresh, operator
+actions, bad quality and real shelving timers. The [lifecycle tests][lifecycle-tests]
+exercise channel replacement, Session timeout and shutdown during Step. The
+[plant tests][tests] check the notifier tree and which Conditions activate in each scenario.
 
 In a repeat of the [local probe][probe] with the packaged alarm defaults, Server and
 Plant each reported **one live notification** from seconds 80 through 117. Tank
@@ -356,7 +377,7 @@ in that window, including 465 from CTT. These are local server observations. The
 client chooses how to order its rows.
 
 Follow [running-tests.md][running] for toolchain setup. Run the alarm integration
-tests with `mise exec -- mvn -q verify -Dit.test=PlantSimulationIT,AlarmNodesIT,AlarmsAndConditionsIT`
+tests with `mise exec -- mvn -q verify -Dit.test=PlantSimulationIT,SimulationLifecycleIT,AlarmNodesIT,AlarmsAndConditionsIT`
 and the full suite with `mise exec -- mvn -q clean verify`. CTT certification is separate.
 
 [enum-metadata]: https://reference.opcfoundation.org/specs/OPC-10000-3/5.8.3
@@ -368,6 +389,7 @@ and the full suite with `mise exec -- mvn -q clean verify`. CTT certification is
 [bindings]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/SimulationNodes.java
 [model-tests]: ../../src/test/java/com/digitalpetri/opcua/server/namespace/demo/alarms/PlantSimulationTest.java
 [client-tests]: ../../src/test/java/com/digitalpetri/opcua/server/namespace/demo/alarms/PlantSimulationIT.java
+[lifecycle-tests]: ../../src/test/java/com/digitalpetri/opcua/server/namespace/demo/alarms/SimulationLifecycleIT.java
 [probe]: ../research/2026-12-21-alarm-simulation.md
 [falling]: ../research/2026-12-21-alarm-simulation.md#why-a-falling-level-can-require-a-second-acknowledgement
 [open-confirm]: ../research/2026-12-21-alarm-simulation.md#an-open-confirmation-can-span-two-trips
