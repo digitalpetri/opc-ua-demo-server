@@ -4,38 +4,45 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.digitalpetri.opcua.server.OpcUaDemoServer;
 import com.digitalpetri.opcua.server.OpcUaTestClient;
 import com.digitalpetri.opcua.server.OpcUaTestServerBuilder;
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationMode;
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationPhase;
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationScenario;
 import com.typesafe.config.ConfigFactory;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
+import org.eclipse.milo.opcua.sdk.client.nodes.UaDataTypeNode;
+import org.eclipse.milo.opcua.sdk.client.nodes.UaMethodNode;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
-import org.eclipse.milo.opcua.sdk.server.AccessContext;
+import org.eclipse.milo.opcua.sdk.core.ValueRanks;
+import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.conditions.AlarmCondition;
 import org.eclipse.milo.opcua.sdk.server.conditions.ConditionManager;
+import org.eclipse.milo.opcua.sdk.server.methods.MethodInvocationHandler;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ShelvedStateMachineTypeNode;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
-import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -44,10 +51,15 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
+import org.eclipse.milo.opcua.stack.core.types.structured.Argument;
 import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumField;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
@@ -79,22 +91,26 @@ class PlantSimulationIT {
   private OpcUaClient client;
   private OpcUaSubscription subscription;
 
-  private void connect(String profile, String interval) throws Exception {
+  private void connect() throws Exception {
     server =
         OpcUaTestServerBuilder.builder()
             .withDataDir(directory)
-            .withConfig(
-                ConfigFactory.parseMap(
-                    Map.of(
-                        "address-space.alarms.enabled", true,
-                        "address-space.alarms.profile", profile,
-                        "address-space.alarms.tick-interval", interval)))
+            .withConfig(ConfigFactory.parseMap(Map.of("address-space.alarms.enabled", true)))
             .build();
     server.startup();
     client = OpcUaTestClient.create(server.getServer());
     client.connect();
     subscription = new OpcUaSubscription(client, 20.0);
     subscription.create();
+  }
+
+  // Finish the boot alarm so each isolated scenario starts with an empty retained set.
+  private void manual() throws Exception {
+    connect();
+    Event high = monitor(id(PUMP)).refresh().get(VIBRATION);
+    assertEquals(StatusCode.GOOD, action(high, NodeIds.AcknowledgeableConditionType_Acknowledge));
+    setMode(SimulationMode.Manual);
+    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
   }
 
   @AfterEach
@@ -106,26 +122,63 @@ class PlantSimulationIT {
     }
   }
 
-  // A late subscriber gets the boot sample by refresh before the first scheduled tick.
+  // Part 3 §§5.8.2–5.8.3. A client can discover the choices from the DataType alone.
+  // Keep the numeric contract independent of the server's Java enum declarations.
   @Test
-  void unattendedTourStartsAtHighAndVisitorsCannotStopIt() throws Exception {
-    connect("tour", "1 hour");
-    assertEquals("Tour", value(SIM + ".Scenario"));
-    assertEquals(uint(0), value(SIM + ".ElapsedSeconds"));
-    assertEquals(4.5, value(PUMP + ".Vibration"));
-    assertEquals(0, ((Number) read(id(SIM), AttributeId.EventNotifier).value().value()).intValue());
-    for (String child : List.of("Start", "Recover", "SetPaused", "AvailableScenarios")) {
-      assertEquals(
-          StatusCode.of(StatusCodes.Bad_NodeIdUnknown),
-          read(id(SIM + "." + child), AttributeId.NodeClass).statusCode());
-    }
+  void simulationVariablesAndArgumentsShareDiscoverableEnumerations() throws Exception {
+    connect();
+    NodeId mode = assertEnumeration("Mode", "Off", "Manual", "Automatic");
+    NodeId scenario =
+        assertEnumeration(
+            "Scenario",
+            "None",
+            "Vibration",
+            "TankFill",
+            "FeedLoss",
+            "SensorFault",
+            "CoolingLoss",
+            "PumpStall",
+            "LoadRejection",
+            "FlameLoss",
+            "TankLeak",
+            "HeaterFault",
+            "CpuFault");
+    assertEnumeration("Phase", "Stopped", "Ready", "Running", "Holding", "Offline", "Recovering");
 
-    for (String name :
+    assertArgument("SetMode", "mode", mode);
+    assertArgument("Start", "scenario", scenario);
+    assertChoices("AvailableModes", mode, 0, 1, 2);
+    assertChoices("AvailableScenarios", scenario, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+
+    // Exercise the Int32 representation a client with no generated Java types sends.
+    assertEquals(StatusCode.GOOD, simulation("SetMode", Variant.ofInt32(1)));
+    assertEquals(1, value(SIM + ".Mode"));
+    assertEquals(StatusCode.GOOD, simulation("Start", Variant.ofInt32(4)));
+    assertEquals(4, value(SIM + ".Scenario"));
+    assertEquals(3, value(SIM + ".Phase"));
+  }
+
+  // A new subscriber can find the initial incident by refresh and discover the controls.
+  @Test
+  void automaticModeStartsWithVibrationAndTheSameControlsAsManual() throws Exception {
+    connect();
+    assertEquals(SimulationMode.Automatic.getValue(), value(SIM + ".Mode"));
+    assertEquals(SimulationScenario.None.getValue(), value(SIM + ".Scenario"));
+    assertEquals(SimulationPhase.Running.getValue(), value(SIM + ".Phase"));
+    assertEquals(0, ((Number) read(id(SIM), AttributeId.EventNotifier).value().value()).intValue());
+    for (String removed :
         List.of(
             PUMP + ".ForceTrip",
             PUMP + ".ResetTrip",
             PLC + ".ForceCommsLoss",
-            BOILER + ".SimulationEnabled",
+            BOILER + ".SimulationEnabled")) {
+      assertEquals(
+          StatusCode.of(StatusCodes.Bad_NodeIdUnknown),
+          read(id(removed), AttributeId.NodeClass).statusCode());
+    }
+
+    for (String name :
+        List.of(
             PUMP + ".CommandedState",
             TANK + ".TemperatureSetpoint",
             BOILER + ".TemperatureSetpoint")) {
@@ -158,11 +211,17 @@ class PlantSimulationIT {
 
   // Capture the actual SDK transitions. Ten cycles should never accumulate an unrelated row.
   @Test
-  void manualTourEmitsOnlyTheFourExpectedEventsPerCycle() throws Exception {
-    connect("manual", "5 ms");
+  void steppingInAutomaticModeEmitsFourEventsPerCycle() throws Exception {
+    manual();
     Events plant = monitor(id(PLANT));
     assertTrue(plant.refresh().isEmpty());
-    assertEquals(StatusCode.GOOD, start(client, "Tour"));
+    setMode(SimulationMode.Automatic);
+    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
+    // Run through the last return to normal, stopping before the next cycle.
+    for (int i = 0; i < 29; i++) {
+      step(60);
+    }
+    step(15);
     for (int cycle = 0; cycle < 10; cycle++) {
       for (NodeId alarm : List.of(VIBRATION, LEVEL)) {
         Event raised = plant.next();
@@ -176,7 +235,6 @@ class PlantSimulationIT {
         assertFalse(returned.acked());
       }
     }
-    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
     assertEquals(Set.of(VIBRATION, LEVEL), plant.refresh().keySet());
   }
 
@@ -184,13 +242,15 @@ class PlantSimulationIT {
   // alarm. Each notifier must replay exactly its own part of the same incident.
   @Test
   void tankFillRetainsOneIdentityThroughOutageAndRenewedAcknowledgement() throws Exception {
-    connect("manual", "15 ms");
+    manual();
     Events root = monitor(NodeIds.Server);
     Events plant = monitor(id(PLANT));
     Events farm = monitor(id(FARM));
     Events tank = monitor(id(TANK));
     Events plc = monitor(id(PLC));
-    assertEquals(StatusCode.GOOD, start(client, "TankFill"));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.TankFill));
+    step(60);
+    step(6);
     Event high = tank.next();
     Event peak = tank.next();
     assertEquals(LEVEL, high.id());
@@ -203,13 +263,13 @@ class PlantSimulationIT {
     assertEquals(900, peak.severity());
     assertEquals(500, peak.lastSeverity());
     assertTrue(peak.high() && peak.highHigh());
-    awaitPhase("Holding");
+    assertEquals(SimulationPhase.Holding.getValue(), value(SIM + ".Phase"));
     assertEquals(97.0, value(TANK + ".Level"));
     assertEquals(StatusCode.GOOD, action(peak, NodeIds.AcknowledgeableConditionType_Acknowledge));
     assertTrue(tank.next().acked());
 
-    assertEquals(StatusCode.GOOD, force("ForceCommsLoss", true));
-    assertEquals("Offline", value(SIM + ".Phase"));
+    assertEquals(StatusCode.GOOD, simulation("SetCommsLoss", Variant.ofBoolean(true)));
+    assertEquals(SimulationPhase.Offline.getValue(), value(SIM + ".Phase"));
     assertEquals(INVALID, simulation("Recover"));
     for (String variable :
         List.of("Level", "Temperature", "LevelTransmitterHealthy", "MakeupValvePosition")) {
@@ -234,8 +294,10 @@ class PlantSimulationIT {
     assertEquals(Set.of(COMMS), plc.refresh().keySet());
     assertEquals(Set.of(LEVEL), tank.refresh().keySet());
 
-    assertEquals(StatusCode.GOOD, force("ForceCommsLoss", false));
-    awaitPhase("Holding");
+    assertEquals(StatusCode.GOOD, simulation("SetCommsLoss", Variant.ofBoolean(false)));
+    assertEquals(StatusCode.of(StatusCodes.Bad_WaitingForInitialData), quality("LevelRateAlarm"));
+    step(1);
+    assertEquals(SimulationPhase.Holding.getValue(), value(SIM + ".Phase"));
     Event restored = tank.next();
     assertTrue(restored.acked() && restored.active());
     assertEquals(StatusCode.GOOD, restored.quality());
@@ -245,6 +307,7 @@ class PlantSimulationIT {
     assertFalse(link.acked());
 
     assertEquals(StatusCode.GOOD, simulation("Recover"));
+    step(54);
     Event falling = tank.next();
     assertTrue(falling.high() && !falling.highHigh());
     assertEquals(500, falling.severity());
@@ -254,7 +317,7 @@ class PlantSimulationIT {
     assertFalse(inactive.active());
     assertTrue(inactive.retain());
     assertEquals(900, inactive.lastSeverity());
-    awaitPhase("Ready");
+    assertEquals(SimulationPhase.Ready.getValue(), value(SIM + ".Phase"));
     assertEquals(
         StatusCode.GOOD, action(inactive, NodeIds.AcknowledgeableConditionType_Acknowledge));
     assertFalse(tank.next().retain());
@@ -265,12 +328,12 @@ class PlantSimulationIT {
   // A stopped clock makes each intermediate quality observable without racing the next tick.
   @Test
   void restoringTheLinkDoesNotRepairAFailedTransmitter() throws Exception {
-    connect("manual", "1 hour");
+    manual();
     Events farm = monitor(id(FARM));
-    assertEquals(StatusCode.GOOD, start(client, "SensorFault"));
-    assertEquals(StatusCode.GOOD, force("ForceCommsLoss", true));
-    assertEquals(StatusCode.GOOD, force("ForceCommsLoss", false));
-    assertEquals("Holding", value(SIM + ".Phase"));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.SensorFault));
+    assertEquals(StatusCode.GOOD, simulation("SetCommsLoss", Variant.ofBoolean(true)));
+    assertEquals(StatusCode.GOOD, simulation("SetCommsLoss", Variant.ofBoolean(false)));
+    assertEquals(SimulationPhase.Holding.getValue(), value(SIM + ".Phase"));
     assertEquals(false, value(TANK + ".LevelTransmitterHealthy"));
     assertEquals(45.0, value(TANK + ".Temperature"));
     assertBadInput("Level", StatusCodes.Bad_SensorFailure);
@@ -286,20 +349,22 @@ class PlantSimulationIT {
     assertEquals(StatusCode.GOOD, quality("LevelAlarm"));
     assertEquals(StatusCode.of(StatusCodes.Bad_WaitingForInitialData), quality("LevelRateAlarm"));
     assertEquals(StatusCode.GOOD, simulation("Recover"));
-    assertEquals("Recovering", value(SIM + ".Phase"));
+    assertEquals(SimulationPhase.Recovering.getValue(), value(SIM + ".Phase"));
     assertFalse(farm.refresh().get(SENSOR).active());
+    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(false)));
+    awaitValue("Phase", SimulationPhase.Ready);
+    assertEquals(StatusCode.GOOD, quality("LevelRateAlarm"));
   }
 
   // Part 9 §§5.5-5.7. Resetting equipment cannot finish a pending confirmation.
   @Test
   void tripActionsUseTheCurrentBranchAndPreserveOutstandingWork() throws Exception {
-    connect("manual", "15 ms");
+    manual();
     Events power = monitor(id(POWER));
     Events pump = monitor(id(PUMP));
     Events boiler = monitor(id(BOILER));
-    assertEquals(INVALID, force("ResetTrip", true));
-    assertEquals(StatusCode.GOOD, force("ForceTrip", true));
-    assertEquals(false, value(PUMP + ".ForceTrip"));
+    assertEquals(INVALID, simulation("ResetTrip"));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.FeedLoss));
     assertEquals(false, value(BOILER + ".FeedAvailable"));
     Event trip = pump.next();
     assertEquals(TRIP, trip.id());
@@ -314,16 +379,17 @@ class PlantSimulationIT {
         StatusCode.of(StatusCodes.Bad_ConditionBranchAlreadyAcked),
         action(comment, NodeIds.AcknowledgeableConditionType_Acknowledge));
     assertEquals(INVALID, simulation("Recover"));
-    awaitPhase("Holding");
+    step(32);
+    assertEquals(SimulationPhase.Holding.getValue(), value(SIM + ".Phase"));
     assertEquals(Set.of(TRIP, DRUM), power.refresh().keySet());
     assertEquals(Set.of(DRUM), boiler.refresh().keySet());
-    assertEquals(StatusCode.GOOD, force("ResetTrip", true));
-    assertEquals(false, value(PUMP + ".ResetTrip"));
+    assertEquals(StatusCode.GOOD, simulation("ResetTrip"));
     assertEquals(false, value(PUMP + ".RunningState"));
     Event reset = pump.next();
     assertTrue(!reset.active() && reset.acked() && !reset.confirmed() && reset.retain());
     assertEquals(StatusCode.GOOD, simulation("Recover"));
-    awaitPhase("Ready");
+    step(42);
+    assertEquals(SimulationPhase.Ready.getValue(), value(SIM + ".Phase"));
     assertEquals(true, value(BOILER + ".FeedAvailable"));
     assertEquals(reset.eventId(), pump.refresh().get(TRIP).eventId());
     assertEquals(StatusCode.GOOD, action(reset, NodeIds.AcknowledgeableConditionType_Confirm));
@@ -332,7 +398,7 @@ class PlantSimulationIT {
     assertTrue(pump.refresh().isEmpty());
     assertFalse(boiler.refresh().get(DRUM).active());
 
-    assertEquals(StatusCode.GOOD, start(client, "FeedLoss"));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.FeedLoss));
     Event second = pump.next();
     assertEquals(
         StatusCode.of(StatusCodes.Bad_ConditionBranchAlreadyAcked),
@@ -353,19 +419,20 @@ class PlantSimulationIT {
   // Acknowledgement and confirmation have separate eligibility windows.
   @Test
   void anOpenConfirmationCanSpanTwoTrips() throws Exception {
-    connect("manual", "15 ms");
+    manual();
     Events pump = monitor(id(PUMP));
-    assertEquals(StatusCode.GOOD, force("ForceTrip", true));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.FeedLoss));
     assertEquals(
         StatusCode.GOOD, action(pump.next(), NodeIds.AcknowledgeableConditionType_Acknowledge));
     Event firstAck = pump.next();
     assertFalse(firstAck.confirmed());
-    assertEquals(StatusCode.GOOD, force("ResetTrip", true));
+    assertEquals(StatusCode.GOOD, simulation("ResetTrip"));
     assertFalse(pump.next().active());
     assertEquals(StatusCode.GOOD, simulation("Recover"));
-    awaitPhase("Ready");
+    step(10);
+    assertEquals(SimulationPhase.Ready.getValue(), value(SIM + ".Phase"));
 
-    assertEquals(StatusCode.GOOD, force("ForceTrip", true));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.FeedLoss));
     Event second = pump.next();
     assertFalse(second.confirmed());
     assertEquals(StatusCode.GOOD, action(second, NodeIds.AcknowledgeableConditionType_Acknowledge));
@@ -378,48 +445,48 @@ class PlantSimulationIT {
         action(secondAck, NodeIds.AcknowledgeableConditionType_Confirm));
   }
 
-  // Simulate a write resolved by the address space before teardown, but executed after the
-  // fragment has drained the last tick. It must not activate a retired Condition.
+  // A Method resolved before shutdown can still arrive after the final tick.
   @Test
-  void lateWriteCannotDriveAnUnregisteredCondition() throws Exception {
-    connect("manual", "5 ms");
+  void lateCallCannotDriveAnUnregisteredCondition() throws Exception {
+    manual();
     ConditionManager manager = server.getServer().getConditionManager();
     AlarmCondition trip = alarm(TRIP);
-    UaNode force =
-        server
-            .getServer()
-            .getAddressSpaceManager()
-            .getManagedNode(id(PUMP + ".ForceTrip"))
-            .orElseThrow();
+    Session session = server.getServer().getSessionManager().getAllSessions().getFirst();
+    var start =
+        (org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode)
+            server
+                .getServer()
+                .getAddressSpaceManager()
+                .getManagedNode(id(SIM + ".Start"))
+                .orElseThrow();
+    MethodInvocationHandler handler = start.getInvocationHandler(id(SIM));
+    var request =
+        new CallMethodRequest(
+            id(SIM),
+            start.getNodeId(),
+            new Variant[] {Variant.ofEnum(SimulationScenario.FeedLoss)});
     client.disconnect();
     client = null;
     server.shutdown();
     server = null;
     assertTrue(manager.findCondition(TRIP).isEmpty());
-    UaException error =
-        assertThrows(
-            UaException.class,
-            () ->
-                force.writeAttribute(
-                    AccessContext.INTERNAL,
-                    AttributeId.Value,
-                    DataValue.valueOnly(Variant.ofBoolean(true))));
-    assertEquals(StatusCode.of(StatusCodes.Bad_Shutdown), error.getStatusCode());
+    assertEquals(
+        StatusCode.of(StatusCodes.Bad_Shutdown),
+        handler.invoke(() -> Optional.of(session), request).getStatusCode());
     assertFalse(trip.isActive());
   }
 
   // Pausing a training exercise must not stop the SDK's real shelving timer.
   @Test
   void pauseKeepsConditionActionsAndRealShelvingTimersAvailable() throws Exception {
-    connect("manual", "15 ms");
+    manual();
     Events pump = monitor(id(PUMP));
-    assertEquals(StatusCode.GOOD, start(client, "Vibration"));
-    awaitPhase("Holding");
-    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.Vibration));
+    step(15);
+    assertEquals(SimulationPhase.Holding.getValue(), value(SIM + ".Phase"));
     Object elapsed = value(SIM + ".ElapsedSeconds");
-    assertEquals(false, value(PUMP + ".SimulationEnabled"));
-    assertEquals(INVALID, force("ForceTrip", true));
-    assertEquals(INVALID, force("ForceCommsLoss", false));
+    assertEquals(INVALID, start(client, SimulationScenario.FeedLoss));
+    assertEquals(INVALID, simulation("SetCommsLoss", Variant.ofBoolean(true)));
 
     ShelvedStateMachineTypeNode shelving = alarm(VIBRATION).getShelvingState();
     assertNotNull(shelving);
@@ -444,40 +511,149 @@ class PlantSimulationIT {
         call(client, shelving.getNodeId(), shelving.getOneShotShelveMethodNode().getNodeId()));
     assertTrue(pump.refresh().get(VIBRATION).shelved());
     assertEquals(StatusCode.GOOD, simulation("Recover"));
-    awaitPhase("Ready");
+    step(15);
+    assertEquals(SimulationPhase.Ready.getValue(), value(SIM + ".Phase"));
     Event returned = pump.refresh().get(VIBRATION);
     assertFalse(returned.shelved());
     assertFalse(returned.active());
     assertFalse(returned.acked());
   }
 
+  // Changing mode reuses the Condition and leaves a returned alarm available for Ack.
   @Test
-  void conflictingSessionsCannotBothStartOrQueueAnOverride() throws Exception {
-    connect("manual", "1 hour");
-    assertArrayEquals(
-        new String[] {"Vibration", "TankFill", "FeedLoss", "SensorFault", "Tour"},
-        (String[]) value(SIM + ".AvailableScenarios"));
-    assertEquals(StatusCode.of(StatusCodes.Bad_InvalidArgument), start(client, "tour"));
-    assertEquals(StatusCode.of(StatusCodes.Bad_InvalidArgument), start(client, "None"));
-    assertEquals("Ready", value(SIM + ".Phase"));
+  void offParksThePlantAndPreservesAnOutstandingAcknowledgement() throws Exception {
+    connect();
+    Events pump = monitor(id(PUMP));
+    AlarmCondition original = alarm(VIBRATION);
+    assertTrue(pump.refresh().get(VIBRATION).active());
+    setMode(SimulationMode.Off);
+    assertEquals(SimulationPhase.Stopped.getValue(), value(SIM + ".Phase"));
+    assertEquals(2.0, value(PUMP + ".Vibration"));
+    Event inactive = pump.next();
+    assertFalse(inactive.active());
+    assertTrue(inactive.retain());
+    assertEquals(inactive.eventId(), pump.refresh().get(VIBRATION).eventId());
+    assertEquals(INVALID, simulation("SetPaused", Variant.ofBoolean(true)));
+    assertEquals(INVALID, start(client, SimulationScenario.Vibration));
+    setMode(SimulationMode.Manual);
+    assertEquals(original, alarm(VIBRATION));
+    assertEquals(inactive.eventId(), pump.refresh().get(VIBRATION).eventId());
     assertEquals(
-        StatusCode.of(StatusCodes.Bad_TypeMismatch),
-        write(PUMP + ".ForceTrip", Variant.ofString("true")));
-    assertTrue(write(PUMP + ".CommandedState", Variant.ofBoolean(false)).isBad());
+        StatusCode.GOOD, action(inactive, NodeIds.AcknowledgeableConditionType_Acknowledge));
+    assertTrue(pump.refresh().isEmpty());
+  }
 
+  // An invalid request or retry must never silently move a client past a limit.
+  @Test
+  void invalidCommandsAndSameModeRequestsDoNotRestartTheCurrentScene() throws Exception {
+    manual();
+    assertInvalidArgument("SetMode", Variant.ofString("Manual"), StatusCodes.Bad_TypeMismatch);
+    assertInvalidArgument("SetMode", Variant.NULL_VALUE, StatusCodes.Bad_TypeMismatch);
+    assertInvalidArgument(
+        "SetMode", Variant.ofInt32Array(new int[] {1}), StatusCodes.Bad_TypeMismatch);
+    assertInvalidArgument("SetMode", Variant.ofUInt32(uint(1)), StatusCodes.Bad_TypeMismatch);
+    assertInvalidArgument("SetMode", Variant.ofInt32(-1), StatusCodes.Bad_OutOfRange);
+    assertInvalidArgument("SetMode", Variant.ofInt32(3), StatusCodes.Bad_OutOfRange);
+    assertInvalidArgument("Start", Variant.ofString("TankFill"), StatusCodes.Bad_TypeMismatch);
+    assertInvalidArgument(
+        "Start", Variant.ofEnum(SimulationScenario.None), StatusCodes.Bad_OutOfRange);
+    assertInvalidArgument("Start", Variant.ofInt32(12), StatusCodes.Bad_OutOfRange);
+    assertEquals(INVALID, simulation("Step", Variant.ofUInt32(uint(1))));
+    assertEquals(StatusCode.GOOD, start(client, SimulationScenario.TankFill));
+    for (int seconds : List.of(0, 61)) {
+      assertInvalidArgument("Step", Variant.ofUInt32(uint(seconds)), StatusCodes.Bad_OutOfRange);
+    }
+    step(30);
+    setMode(SimulationMode.Manual);
+    assertEquals(true, value(SIM + ".Paused"));
+    assertEquals(uint(30), value(SIM + ".ElapsedSeconds"));
+    assertEquals(85.0, value(TANK + ".Level"));
+    assertEquals(INVALID, start(client, SimulationScenario.FeedLoss));
+    assertEquals(INVALID, simulation("SetCommsLoss", Variant.ofBoolean(true)));
+    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(false)));
+    assertEquals(INVALID, simulation("Step", Variant.ofUInt32(uint(1))));
+  }
+
+  // Competing claims must be serialized with the actual mode change.
+  @Test
+  void onlyOneSessionCanTakeControlOfThePlant() throws Exception {
+    connect();
     OpcUaClient other = OpcUaTestClient.create(server.getServer());
     other.connect();
     try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-      var first = executor.submit(() -> start(client, "TankFill"));
-      var second = executor.submit(() -> start(other, "Vibration"));
-      assertEquals(Set.of(StatusCode.GOOD, INVALID), Set.of(first.get(), second.get()));
-      assertEquals(first.get().isGood() ? "TankFill" : "Vibration", value(SIM + ".Scenario"));
+      var first =
+          executor.submit(() -> simulation("SetMode", Variant.ofEnum(SimulationMode.Manual)));
+      var second =
+          executor.submit(
+              () -> call(other, id(SIM), id(SIM + ".SetMode"), Variant.ofEnum(SimulationMode.Off)));
+      assertEquals(
+          Set.of(StatusCode.GOOD, StatusCode.of(StatusCodes.Bad_UserAccessDenied)),
+          Set.of(first.get(), second.get()));
+      assertEquals(
+          (first.get().isGood() ? SimulationMode.Manual : SimulationMode.Off).getValue(),
+          value(SIM + ".Mode"));
     } finally {
       other.disconnect();
     }
-    assertEquals(INVALID, force("ForceTrip", true));
-    assertEquals(INVALID, force("ForceCommsLoss", true));
-    assertEquals(StatusCode.GOOD, simulation("Recover"));
+  }
+
+  // A visitor must be able to release control without waiting for a Session timeout.
+  @Test
+  void selectingAutomaticReleasesControlAndResumesThePausedCycle() throws Exception {
+    connect();
+    assertEquals(StatusCode.GOOD, simulation("SetPaused", Variant.ofBoolean(true)));
+    step(60);
+    setMode(SimulationMode.Automatic);
+    assertEquals(false, value(SIM + ".Paused"));
+    assertTrue(((Number) value(SIM + ".ElapsedSeconds")).intValue() >= 60);
+
+    OpcUaClient other = OpcUaTestClient.create(server.getServer());
+    other.connect();
+    try {
+      assertEquals(
+          StatusCode.GOOD,
+          call(other, id(SIM), id(SIM + ".SetMode"), Variant.ofEnum(SimulationMode.Off)));
+      assertEquals(SimulationPhase.Stopped.getValue(), value(SIM + ".Phase"));
+    } finally {
+      other.disconnect();
+    }
+    awaitValue("Mode", SimulationMode.Automatic);
+    assertEquals(SimulationPhase.Running.getValue(), value(SIM + ".Phase"));
+  }
+
+  // A disconnected controller must not leave a disabled Condition in Automatic mode.
+  @Test
+  void anotherSessionCanAcknowledgeAndRegainsControlAfterTheOwnerDisconnects() throws Exception {
+    connect();
+    Events pump = monitor(id(PUMP));
+    OpcUaClient owner = OpcUaTestClient.create(server.getServer());
+    owner.connect();
+    try {
+      assertEquals(
+          StatusCode.GOOD,
+          call(owner, id(SIM), id(SIM + ".SetMode"), Variant.ofEnum(SimulationMode.Manual)));
+      assertEquals(
+          StatusCode.GOOD, call(owner, id(SIM), id(SIM + ".SetPaused"), Variant.ofBoolean(true)));
+      assertEquals(false, read(id(SIM + ".SetMode"), AttributeId.UserExecutable).value().value());
+      assertEquals(
+          StatusCode.of(StatusCodes.Bad_UserAccessDenied),
+          simulation("SetMode", Variant.ofEnum(SimulationMode.Automatic)));
+      assertEquals(
+          StatusCode.of(StatusCodes.Bad_UserAccessDenied),
+          call(client, VIBRATION, NodeIds.ConditionType_Disable));
+      assertEquals(
+          StatusCode.GOOD,
+          action(pump.refresh().get(VIBRATION), NodeIds.AcknowledgeableConditionType_Acknowledge));
+      assertEquals(StatusCode.GOOD, call(owner, VIBRATION, NodeIds.ConditionType_Disable));
+      assertFalse(alarm(VIBRATION).isEnabled());
+    } finally {
+      owner.disconnect();
+    }
+    awaitValue("Mode", SimulationMode.Automatic);
+    assertEquals(false, value(SIM + ".Paused"));
+    assertEquals(true, read(id(SIM + ".SetMode"), AttributeId.UserExecutable).value().value());
+    assertTrue(pump.refresh().get(VIBRATION).active());
+    setMode(SimulationMode.Manual);
   }
 
   private static NodeId id(String path) {
@@ -510,18 +686,75 @@ class PlantSimulationIT {
     return data.value().value();
   }
 
-  private void awaitPhase(String phase) throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-    while (System.nanoTime() < deadline) {
-      if (phase.equals(value(SIM + ".Phase"))) return;
-      Thread.sleep(20);
+  private NodeId assertEnumeration(String variable, String... names) throws Exception {
+    NodeId variableId = id(SIM + "." + variable);
+    NodeId typeId = (NodeId) read(variableId, AttributeId.DataType).value().value();
+    assertEquals(id("Demo.Types.Simulation" + variable), typeId);
+    assertEquals(ValueRanks.Scalar, read(variableId, AttributeId.ValueRank).value().value());
+    assertTrue(client.getDataTypeTree().isEnumType(typeId));
+
+    var type = (UaDataTypeNode) client.getAddressSpace().getNode(typeId);
+    assertEquals("Simulation" + variable, type.getBrowseName().name());
+    assertFalse(type.getIsAbstract());
+    EnumDefinition definition =
+        assertInstanceOf(EnumDefinition.class, type.readDataTypeDefinition());
+    EnumField[] fields = definition.getFields();
+    LocalizedText[] labels = type.readEnumStringsAsync().get();
+    assertEquals(names.length, fields.length);
+    assertEquals(names.length, labels.length);
+    for (int code = 0; code < names.length; code++) {
+      assertEquals((long) code, fields[code].getValue());
+      assertEquals(names[code], fields[code].getName());
+      assertEquals(names[code], labels[code].text());
+      assertEquals(labels[code], fields[code].getDisplayName());
     }
-    assertEquals(phase, value(SIM + ".Phase"));
+    return typeId;
   }
 
-  private StatusCode force(String name, boolean value) throws Exception {
-    String parent = name.equals("ForceCommsLoss") ? PLC : PUMP;
-    return write(parent + "." + name, Variant.ofBoolean(value));
+  private void assertArgument(String method, String name, NodeId typeId) throws Exception {
+    var node = (UaMethodNode) client.getAddressSpace().getNode(id(SIM + "." + method));
+    Argument[] arguments = node.readInputArgumentsAsync().get();
+    assertEquals(1, arguments.length);
+    assertEquals(name, arguments[0].getName());
+    assertEquals(typeId, arguments[0].getDataType());
+    assertEquals(ValueRanks.Scalar, arguments[0].getValueRank());
+  }
+
+  private void assertChoices(String name, NodeId typeId, Integer... expected) throws Exception {
+    NodeId choices = id(SIM + "." + name);
+    assertEquals(typeId, read(choices, AttributeId.DataType).value().value());
+    assertEquals(ValueRanks.OneDimension, read(choices, AttributeId.ValueRank).value().value());
+    assertArrayEquals(
+        new UInteger[] {uint(expected.length)},
+        (UInteger[]) read(choices, AttributeId.ArrayDimensions).value().value());
+    assertArrayEquals(expected, (Integer[]) value(SIM + "." + name));
+  }
+
+  // Part 4 §5.12.2. Call reports the specific error on the offending input.
+  private void assertInvalidArgument(String method, Variant input, long expected) throws Exception {
+    var request = new CallMethodRequest(id(SIM), id(SIM + "." + method), new Variant[] {input});
+    CallMethodResult result = client.call(List.of(request)).getResults()[0];
+    assertEquals(StatusCode.of(StatusCodes.Bad_InvalidArgument), result.getStatusCode());
+    assertArrayEquals(new StatusCode[] {StatusCode.of(expected)}, result.getInputArgumentResults());
+  }
+
+  private void awaitValue(String field, UaEnumeratedType expected) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (System.nanoTime() < deadline) {
+      if (value(SIM + "." + field).equals(expected.getValue())) return;
+      Thread.sleep(20);
+    }
+    assertEquals(expected.getValue(), value(SIM + "." + field));
+  }
+
+  private void setMode(SimulationMode mode) throws Exception {
+    assertEquals(StatusCode.GOOD, simulation("SetMode", Variant.ofEnum(mode)));
+    assertEquals(mode.getValue(), value(SIM + ".Mode"));
+  }
+
+  private void step(int seconds) throws Exception {
+    assertEquals(StatusCode.GOOD, simulation("Step", Variant.ofUInt32(uint(seconds))));
+    assertEquals(true, value(SIM + ".Paused"));
   }
 
   private StatusCode write(String path, Variant value) throws Exception {
@@ -542,8 +775,9 @@ class PlantSimulationIT {
     return call(client, id(SIM), id(SIM + "." + name), inputs);
   }
 
-  private static StatusCode start(OpcUaClient client, String name) throws Exception {
-    return call(client, id(SIM), id(SIM + ".Start"), Variant.ofString(name));
+  private static StatusCode start(OpcUaClient client, SimulationScenario scenario)
+      throws Exception {
+    return call(client, id(SIM), id(SIM + ".Start"), Variant.ofEnum(scenario));
   }
 
   private StatusCode action(Event event, NodeId method) throws Exception {

@@ -128,54 +128,58 @@ overrides or replace it with the default configuration for the older version.
 ### Alarms and Conditions
 
 Subscribe to events on `Demo/Alarms/Plant` and call `ConditionRefresh` on
-`ConditionType` for the subscription. Subscribe to `PowerHouse`, `TankFarm`, or one
+`ConditionType` for the subscription. Subscribe to `PowerHouse`, `TankFarm` or one
 machine to narrow the scope. `Server` sees all enabled event producers.
 
-Choose a plant profile in `server.conf` and restart. For a slow, repeatable demo use
+The plant starts in **Automatic** mode. Pump vibration and tank level each go High
+and return to normal, with one change every 45 seconds. Browse to
+**`Demo/Alarms/Simulation`** to read `Mode`, `Scenario`, `Phase`, `ElapsedSeconds`,
+`Paused` and `NextAction`. Use its Methods to change the shared simulation without
+restarting the server.
 
-```hocon
-address-space.alarms.profile = "tour"
-address-space.ctt.alarms-and-conditions.enabled = false
-```
+`Mode`, `Scenario` and `Phase` use custom OPC UA Enumerations. The examples below
+use their symbolic names. In a client that displays raw values, send the matching
+`Int32` code. Read the DataType's `EnumStrings` or `DataTypeDefinition` for the labels.
 
-| Profile | What to expect |
-| --- | --- |
-| `exercise` (current default) | Independent equipment cycles drive all 15 Conditions. Existing writable setpoints, commands and per-machine switches stay available. |
-| `tour` | Pump vibration and tank level each go High and return to normal, one change every 45 simulated seconds. Visitors can act on alarms. They cannot stop the cycle or disable Conditions. |
-| `manual` | A healthy plant waits for an operator. All sessions, including anonymous ones, share control. Use a dedicated instance for a lab. |
+| Method | Int32 code | Effect |
+| --- | --- | --- |
+| `SetMode(Off)` | 0 | Park the inputs at normal values. The plant stays browsable and outstanding operator work stays visible. |
+| `SetMode(Manual)` | 1 | Start with healthy equipment. Choose a fault from `AvailableScenarios`. |
+| `SetMode(Automatic)` | 2 | Resume the cycle and release control. |
 
-In `tour` and `manual`, read `Scenario`, `Phase`, `ElapsedSeconds`, `Paused` and
-`NextAction` on `Demo/Alarms/Simulation`. One tick advances one simulated second.
-The default `address-space.alarms.tick-interval` is one second.
+In Automatic or Manual mode, `SetPaused(true)` pauses the clock. Use `Step(seconds)`
+to advance 1 to 60 simulated seconds at a time.
 
-To try a manual exercise, set the profile to `manual` and restart.
+To inspect a tank filling too far, try these calls on `Simulation` in one session.
 
-1. Call `Simulation.Start("TankFill")`. Watch `TankFarm/TK-200/Level` rise through
-   High at 30 seconds and HighHigh at 60. Acknowledge at HighHigh.
-2. At `Holding`, write `TankFarm/PLC-01/ForceCommsLoss = true`. Refresh the tank
-   alarms. The level alarm stays active and acknowledged with bad quality.
-3. Clear the force and wait for `Holding`. Call `Simulation.Recover()`. The retreat
-   to High needs a new acknowledgement. Let level return to normal and refresh
-   to see the outstanding work.
+1. Call `SetMode(Manual)`, `SetPaused(true)` and `Start(TankFill)`.
+   The scenario code for TankFill is 2.
+2. Call `Step(30)` to reach High at 85%. Call `Step(30)` again for HighHigh at
+   95%. Acknowledge the level alarm. Both limits belong to the same Condition.
+3. Call `Recover()` and `Step(5)`. Level drops below 93% and HighHigh clears.
+   High is still active and needs a fresh acknowledgement.
+4. Call `Step(45)` to return to Ready. Refresh to see any outstanding work.
+   Call `SetMode(Automatic)` when finished.
 
-Other exact `Start` arguments are `Vibration`, `FeedLoss`, `SensorFault` and `Tour`.
-For `FeedLoss`, write `PowerHouse/P-101/ResetTrip = true` before recovery.
-`Simulation.SetPaused(true)` freezes process time. Shelving timers still use real time.
-Recovery preserves operator work. See the [alarm simulation guide](docs/design/alarm-simulation.md)
-for all controls, timing, quality changes and retained states.
+Any session, including an anonymous one, can take control while the plant runs
+in Automatic mode. Other sessions can still subscribe, comment and acknowledge
+alarms. When the controlling session closes or expires, the plant returns to
+Automatic mode. Shelving timers always use real time.
+
+The [simulation guide](docs/design/alarm-simulation.md) covers all 11 scenarios, pump
+reset, communication loss and the 15 Conditions.
 
 #### Upgrading
 
-This release defaults to `exercise`. The next release will default
-to `tour` when the profile is omitted. Pin `address-space.alarms.profile = "exercise"`
-for scripts that depend on the existing timing or writes. A full configuration copied
-by this release already pins it. The server leaves existing files unchanged.
+The old `address-space.alarms.profile` and `tick-interval` keys have no effect.
+Process inputs and setpoints are read-only. Use the Simulation Methods in place of
+per-machine switches and force writes. Existing configuration files stay intact.
 
-CTT alarm fixtures now require explicit opt-in. Older full configuration files can still
-enable them. Set the CTT alarm switch above to false to remove their rapid events
-while keeping other CTT nodes. For focused CTT alarm tests, set `address-space.alarms.enabled`
-to false and enable both `address-space.ctt.enabled` and
-`address-space.ctt.alarms-and-conditions.enabled`.
+CTT alarm fixtures are opt-in. Older files may explicitly enable them. Set
+`address-space.ctt.alarms-and-conditions.enabled = false` to silence their rapid
+events while keeping other CTT nodes. For focused CTT alarm tests, omit the entire
+plant with `address-space.alarms.enabled = false` and enable both
+`address-space.ctt.enabled` and `address-space.ctt.alarms-and-conditions.enabled`.
 
 ### Alias Names
 

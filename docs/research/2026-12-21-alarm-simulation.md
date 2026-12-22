@@ -1,7 +1,7 @@
 # What a client sees on the demo server
 
 Measured on `06d903a`, Milo 1.2.0, Java 25. These measurements describe the server before
-the [new simulation profiles](../design/alarm-simulation.md).
+the [runtime simulation](../design/alarm-simulation.md).
 
 ## Two producers share the Server notifier
 
@@ -44,7 +44,7 @@ choose the order.
 ## How to repeat the measurement
 
 Use a temporary data directory and loopback endpoint. I used the project's
-[server builder](../../src/test/java/com/digitalpetri/opcua/server/OpcUaTestServerBuilder.java)
+[server builder](https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/test/java/com/digitalpetri/opcua/server/OpcUaTestServerBuilder.java)
 and `OpcUaTestClient` over UA TCP with the following overrides to reproduce the shipped
 alarm settings. The test harness normally disables both producers. Other optional features
 were left at test defaults. The probe measured an isolated instance.
@@ -188,13 +188,13 @@ and inspect `org.eclipse.milo.opcua.sdk.server.conditions`. Relevant entry point
 [ua-demo]: https://documentation.unified-automation.com/uasdkc/1.10.3/html/demoserver.html
 [deps]: ../dependencies.md
 
-[plant]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/AlarmNodesFragment.java
-[factory]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/AlarmNodeFactory.java
-[boiler]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/BoilerModel.java
-[pump]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/PumpModel.java
-[tank]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/TankModel.java
-[plc]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/PlcModel.java
-[ctt]: ../../src/main/java/com/digitalpetri/opcua/server/namespace/demo/ctt/AlarmsAndConditionsFragment.java
-[ctt-test]: ../../src/test/java/com/digitalpetri/opcua/server/namespace/demo/ctt/AlarmsAndConditionsFragmentTest.java
+[plant]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/AlarmNodesFragment.java
+[factory]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/AlarmNodeFactory.java
+[boiler]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/BoilerModel.java
+[pump]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/PumpModel.java
+[tank]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/TankModel.java
+[plc]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/java/com/digitalpetri/opcua/server/namespace/demo/alarms/PlcModel.java
+[ctt]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/java/com/digitalpetri/opcua/server/namespace/demo/ctt/AlarmsAndConditionsFragment.java
+[ctt-test]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/test/java/com/digitalpetri/opcua/server/namespace/demo/ctt/AlarmsAndConditionsFragmentTest.java
 [config]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/main/resources/default-server.conf
-[tests]: ../../src/test/java/com/digitalpetri/opcua/server/namespace/demo/alarms/AlarmNodesIT.java
+[tests]: https://github.com/digitalpetri/opc-ua-demo-server/blob/06d903a06f0c9c7586f1c941007f089245736282/src/test/java/com/digitalpetri/opcua/server/namespace/demo/alarms/AlarmNodesIT.java

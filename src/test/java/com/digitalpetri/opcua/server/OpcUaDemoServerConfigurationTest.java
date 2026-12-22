@@ -6,9 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
-import com.digitalpetri.opcua.server.namespace.demo.alarms.AlarmProfile;
 import com.typesafe.config.Config;
-import com.typesafe.config.ConfigFactory;
 import com.typesafe.config.ConfigValueFactory;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
@@ -21,44 +19,31 @@ import org.junit.jupiter.api.io.TempDir;
 
 class OpcUaDemoServerConfigurationTest {
 
-  // Older full copies have no profile key but explicitly turn CTT alarms on. Upgrading
-  // must leave that file intact and retain the legacy plant for the migration release.
+  // Older full configurations explicitly enable CTT alarms. Preserve the administrator's
+  // selection while keeping fresh installs free of the fast conformance fixtures.
   @Test
-  void freshAndUpgradedAlarmConfigurationsKeepCttIndependent(@TempDir Path directory)
+  void alarmConfigurationOnlySelectsWhichProducersToInstall(@TempDir Path directory)
       throws Exception {
     Path path = directory.resolve("server.conf");
     Config fresh = OpcUaDemoServer.loadConfiguration(path);
-    String profile = "address-space.alarms.profile";
     String fixtures = "address-space.ctt.alarms-and-conditions.enabled";
     assertTrue(fresh.getBoolean("address-space.alarms.enabled"));
+    assertFalse(fresh.hasPath("address-space.alarms.profile"));
+    assertFalse(fresh.hasPath("address-space.alarms.tick-interval"));
     assertTrue(fresh.getBoolean("address-space.ctt.enabled"));
     assertFalse(fresh.getBoolean(fixtures));
-    assertEquals(AlarmProfile.EXERCISE, AlarmProfile.from(fresh));
 
     String oldFile =
         fresh
-            .withoutPath(profile)
             .withValue(fixtures, ConfigValueFactory.fromAnyRef(true))
+            .withValue(
+                "address-space.alarms.tick-interval", ConfigValueFactory.fromAnyRef("1 second"))
             .root()
             .render();
     Files.writeString(path, oldFile);
     Config upgraded = OpcUaDemoServer.loadConfiguration(path);
     assertTrue(upgraded.getBoolean(fixtures));
-    assertEquals(AlarmProfile.EXERCISE, AlarmProfile.from(upgraded));
     assertEquals(oldFile, Files.readString(path));
-
-    Files.writeString(path, profile + " = manual");
-    Config minimal = OpcUaDemoServer.loadConfiguration(path);
-    assertFalse(minimal.getBoolean(fixtures));
-    assertEquals(AlarmProfile.MANUAL, AlarmProfile.from(minimal));
-  }
-
-  @Test
-  void unknownAlarmProfileIsRejected() {
-    Config config = ConfigFactory.parseString("address-space.alarms.profile = fast");
-    IllegalArgumentException error =
-        assertThrows(IllegalArgumentException.class, () -> AlarmProfile.from(config));
-    assertTrue(error.getMessage().contains("address-space.alarms.profile"));
   }
 
   // A Docker bind mount of a missing host file creates an empty directory named server.conf.

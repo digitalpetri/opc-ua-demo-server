@@ -1,10 +1,13 @@
 package com.digitalpetri.opcua.server.namespace.demo.alarms;
 
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationMode;
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationPhase;
+import com.digitalpetri.opcua.server.namespace.demo.types.SimulationScenario;
 import java.util.Arrays;
 import java.util.List;
 
 /**
- * The steam service shared by the tour and manual profiles. One advance is one simulated second.
+ * The steam service shared by Automatic and Manual modes. One advance is one simulated second.
  * Commands change the current sample synchronously. Only advancing time can complete a ramp or
  * supply a second measurement after a gap.
  *
@@ -13,34 +16,16 @@ import java.util.List;
  */
 final class PlantSimulation {
 
-  // These names are also the case-sensitive strings exposed to clients.
-  enum Scenario {
-    None,
-    Vibration,
-    TankFill,
-    FeedLoss,
-    SensorFault,
-    Tour
-  }
-
-  enum Phase {
-    Ready,
-    Running,
-    Holding,
-    Offline,
-    Recovering
-  }
-
   private enum Link {
     ONLINE,
     OFFLINE,
     RESTORING
   }
 
-  static final List<String> SCENARIOS =
-      Arrays.stream(Scenario.values()).filter(s -> s != Scenario.None).map(Enum::name).toList();
+  static final List<SimulationScenario> SCENARIOS =
+      Arrays.stream(SimulationScenario.values()).filter(s -> s != SimulationScenario.None).toList();
 
-  private static final int TOUR_SECONDS = 180;
+  private static final int LOAD_CYCLE_SECONDS = 180;
   private static final int START_DELAY = 10;
   private static final double NORMAL_LOAD = 50.0;
   private static final double NORMAL_WINDING = 72.0;
@@ -49,8 +34,9 @@ final class PlantSimulation {
 
   /** All four machines consume the same immutable sample before any alarm is evaluated. */
   record Sample(
-      Scenario scenario,
-      Phase phase,
+      SimulationMode mode,
+      SimulationScenario scenario,
+      SimulationPhase phase,
       long elapsed,
       boolean paused,
       String nextAction,
@@ -63,14 +49,17 @@ final class PlantSimulation {
       double level,
       double levelRate,
       double valve,
+      double faultFraction,
       boolean ratePending) {
 
     boolean commanded() {
-      return scenario != Scenario.FeedLoss || phase == Phase.Recovering;
+      return scenario != SimulationScenario.FeedLoss || phase == SimulationPhase.Recovering;
     }
 
     boolean running() {
-      return commanded() && !starting;
+      return commanded()
+          && !starting
+          && !(scenario == SimulationScenario.PumpStall && phase != SimulationPhase.Recovering);
     }
 
     double vibration() {
@@ -78,27 +67,48 @@ final class PlantSimulation {
     }
 
     double bearingTemperature() {
-      return 55 + (winding - NORMAL_WINDING) * 5;
+      return scenario == SimulationScenario.CoolingLoss
+          ? 55 + 30 * faultFraction
+          : 55 + (winding - NORMAL_WINDING) * 5;
     }
 
     boolean offline() {
-      return phase == Phase.Offline;
+      return phase == SimulationPhase.Offline;
     }
 
     boolean sensorFailed() {
-      return scenario == Scenario.SensorFault && phase != Phase.Recovering;
+      return scenario == SimulationScenario.SensorFault && phase != SimulationPhase.Recovering;
+    }
+
+    boolean flame() {
+      return scenario != SimulationScenario.FlameLoss || phase == SimulationPhase.Recovering;
+    }
+
+    boolean cpuHealthy() {
+      return scenario != SimulationScenario.CpuFault || phase == SimulationPhase.Recovering;
+    }
+
+    double tankTemperature() {
+      return 45 + (scenario == SimulationScenario.HeaterFault ? 8 * faultFraction : 0);
     }
 
     double pressure() {
-      return 36 + ripple() * 0.2 - runback() * 3;
+      return 36
+          + ripple() * 0.2
+          - runback() * 3
+          + (scenario == SimulationScenario.LoadRejection ? 10 * faultFraction : 0);
     }
 
     double outletTemperature() {
-      return 300 + ripple() - runback() * 6;
+      return 300
+          + ripple()
+          - runback() * 6
+          + (scenario == SimulationScenario.LoadRejection ? 20 * faultFraction : 0);
     }
 
     private double ripple() {
-      return Math.sin(elapsed * Math.PI / 30);
+      // Keep the pressure and temperature limit crossings exact during load rejection.
+      return scenario == SimulationScenario.LoadRejection ? 0 : Math.sin(elapsed * Math.PI / 30);
     }
 
     // At Low the boiler cuts demand and runs back firing before inventory stabilizes.
@@ -107,8 +117,9 @@ final class PlantSimulation {
     }
   }
 
-  private Scenario scenario = Scenario.None;
-  private Phase phase = Phase.Ready;
+  private final SimulationMode mode;
+  private SimulationScenario scenario = SimulationScenario.None;
+  private SimulationPhase phase = SimulationPhase.Ready;
   // Losing the PLC link hides measurements but preserves the underlying scenario and phase.
   private Link link = Link.ONLINE;
   private boolean paused;
@@ -116,6 +127,7 @@ final class PlantSimulation {
   private long elapsed;
   private int recoverySeconds;
   private double recoveryLoad;
+  private int faultSeconds;
 
   private double load = NORMAL_LOAD;
   private double winding = NORMAL_WINDING;
@@ -125,8 +137,39 @@ final class PlantSimulation {
   private double levelRate;
   private double valve = 50.0;
 
-  boolean start(Scenario requested) {
-    if (paused || phase != Phase.Ready || link != Link.ONLINE || requested == Scenario.None) {
+  PlantSimulation(SimulationMode mode) {
+    this.mode = mode;
+    switch (mode) {
+      case Automatic -> {
+        phase = SimulationPhase.Running;
+        sampleLoadCycle(0);
+      }
+      case Manual -> phase = SimulationPhase.Ready;
+      case Off -> phase = SimulationPhase.Stopped;
+    }
+  }
+
+  SimulationMode mode() {
+    return mode;
+  }
+
+  boolean paused() {
+    return paused;
+  }
+
+  boolean setPaused(boolean value) {
+    if (mode == SimulationMode.Off) {
+      return false;
+    }
+    paused = value;
+    return true;
+  }
+
+  boolean start(SimulationScenario requested) {
+    if (mode != SimulationMode.Manual
+        || phase != SimulationPhase.Ready
+        || link != Link.ONLINE
+        || requested == SimulationScenario.None) {
       return false;
     }
 
@@ -134,32 +177,21 @@ final class PlantSimulation {
     levelRate = 0;
     windingRate = 0;
     elapsed = 0;
-    phase = Phase.Running;
+    phase = SimulationPhase.Running;
     sampleScenario();
     return true;
   }
 
-  boolean setPaused(boolean value) {
-    paused = value;
-    return true;
-  }
-
-  boolean forceTrip(boolean value) {
-    return !paused && (!value || start(Scenario.FeedLoss));
-  }
-
-  boolean resetTrip(boolean value) {
-    if (paused || (value && !tripped)) {
+  boolean resetTrip() {
+    if (!tripped) {
       return false;
     }
-    if (value) {
-      tripped = false;
-    }
+    tripped = false;
     return true;
   }
 
-  boolean forceCommsLoss(boolean lost) {
-    if (paused) {
+  boolean setCommsLoss(boolean lost) {
+    if (mode != SimulationMode.Manual) {
       return false;
     }
     if (lost == (link == Link.OFFLINE)) {
@@ -168,112 +200,140 @@ final class PlantSimulation {
 
     if (lost) {
       boolean canHold =
-          phase == Phase.Holding
-              && (scenario == Scenario.TankFill || scenario == Scenario.SensorFault);
-      if (link != Link.ONLINE || (phase != Phase.Ready && !canHold)) {
+          phase == SimulationPhase.Holding
+              && (scenario == SimulationScenario.TankFill
+                  || scenario == SimulationScenario.SensorFault);
+      if (link != Link.ONLINE || (phase != SimulationPhase.Ready && !canHold)) {
         return false;
       }
       link = Link.OFFLINE;
     } else {
       // The first fresh sample is available now. A failed transmitter still supplies no level.
-      link = scenario == Scenario.SensorFault ? Link.ONLINE : Link.RESTORING;
+      link = scenario == SimulationScenario.SensorFault ? Link.ONLINE : Link.RESTORING;
     }
     return true;
   }
 
   boolean recover() {
-    if (link != Link.ONLINE || tripped) {
+    if (mode != SimulationMode.Manual || link != Link.ONLINE || tripped) {
       return false;
     }
 
-    paused = false;
-    if (phase == Phase.Ready || phase == Phase.Recovering) {
+    if (phase == SimulationPhase.Ready || phase == SimulationPhase.Recovering) {
       return true;
     }
 
-    phase = Phase.Recovering;
+    phase = SimulationPhase.Recovering;
     recoverySeconds = 0;
     recoveryLoad = load;
-    valve = level > NORMAL_LEVEL ? 0.0 : 50.0;
+
+    if (level > NORMAL_LEVEL) {
+      valve = 0;
+    } else if (level < NORMAL_LEVEL) {
+      valve = 100;
+    } else {
+      valve = 50;
+    }
     return true;
   }
 
-  /** Returns false while paused, when the UA bindings must keep the last sample. */
+  /** Both the scheduler and Step advance one sample at a time, including intermediate limits. */
   boolean advance() {
-    if (paused) {
+    return !paused && advanceSecond();
+  }
+
+  boolean step() {
+    return paused && advanceSecond();
+  }
+
+  private boolean advanceSecond() {
+    if (mode == SimulationMode.Off || (phase == SimulationPhase.Ready && link != Link.RESTORING)) {
       return false;
     }
 
     double previousLevel = level;
-    if (phase != Phase.Ready) {
+    double previousWinding = winding;
+    if (phase != SimulationPhase.Ready) {
       elapsed = Math.min(0xffff_ffffL, elapsed + 1);
     }
 
-    if (link == Link.RESTORING) {
+    if (mode == SimulationMode.Automatic) {
+      elapsed %= LOAD_CYCLE_SECONDS;
+      sampleLoadCycle((int) elapsed);
+    } else if (link == Link.RESTORING) {
       link = Link.ONLINE;
-    } else if (phase == Phase.Recovering) {
+    } else if (phase == SimulationPhase.Recovering) {
       advanceRecovery();
-    } else if (phase == Phase.Running) {
+    } else if (phase == SimulationPhase.Running) {
       sampleScenario();
     }
-    levelRate = level - previousLevel;
-    advanceMotorTemperature();
+
+    // Ready is a stationary baseline, including after an interrupted ramp.
+    winding = phase == SimulationPhase.Ready ? NORMAL_WINDING : motorTemperature(previousWinding);
+    windingRate = phase == SimulationPhase.Ready ? 0 : (winding - previousWinding) * 60;
+    levelRate = phase == SimulationPhase.Ready ? 0 : level - previousLevel;
     return true;
   }
 
-  // Heat up under sustained high load and cool down when stopped. Thermal inertia
-  // limits a step to 0.04 °C (2.4 °C/min), including the first sample after a restart.
-  private void advanceMotorTemperature() {
+  // Thermal inertia limits a normal change to 2.4 °C/min, including on restart.
+  // Cooling loss raises the temperature by 0.12 °C/s (7.2 °C/min) for 30 seconds.
+  private double motorTemperature(double previous) {
+    if (scenario == SimulationScenario.CoolingLoss) {
+      return NORMAL_WINDING + faultSeconds * 0.12;
+    }
     double target = NORMAL_WINDING;
-    if (phase != Phase.Recovering) {
+    if (phase != SimulationPhase.Recovering) {
       if (load == 0) {
         target -= 0.4;
       } else if (load > 90) {
         target += (load - 90) * 0.04;
       }
     }
-
-    double previous = winding;
-    winding = Math.clamp(target, previous - 0.04, previous + 0.04);
-    windingRate = (winding - previous) * 60;
+    return Math.clamp(target, previous - 0.04, previous + 0.04);
   }
 
   private void sampleScenario() {
     switch (scenario) {
-      case Tour -> {
-        elapsed %= TOUR_SECONDS;
-        sampleTour((int) elapsed);
-      }
       case Vibration -> {
         load = ramp(NORMAL_LOAD, 100, elapsed, 15);
-        if (elapsed == 15) {
-          phase = Phase.Holding;
-        }
+        holdAt(15);
       }
       case TankFill -> {
         // Independent isolation stops the inflow even with the makeup valve stuck open.
         valve = 100;
         level = elapsed <= 30 ? NORMAL_LEVEL + elapsed * 0.5 : 85 + (elapsed - 30) / 3.0;
-        if (elapsed == 66) {
-          phase = Phase.Holding;
-        }
+        holdAt(66);
       }
-      case FeedLoss -> {
+      case FeedLoss, PumpStall -> {
         if (elapsed == 0) {
-          tripped = true;
+          tripped = scenario == SimulationScenario.FeedLoss;
         }
         load = 0;
         drum = NORMAL_DRUM - elapsed;
-        if (elapsed == 32) {
-          phase = Phase.Holding;
-        }
+        holdAt(32);
       }
-      case SensorFault -> phase = Phase.Holding;
+      case TankLeak -> {
+        // Isolate the leak after 15 seconds. A further flat sample clears the rate alarm.
+        valve = elapsed < 15 ? 100 : 50;
+        level = NORMAL_LEVEL - 2 * Math.min(elapsed, 15);
+        holdAt(16);
+      }
+      case CoolingLoss, LoadRejection, HeaterFault -> {
+        faultSeconds = (int) Math.min(elapsed, 30);
+        holdAt(31);
+      }
+      case SensorFault, FlameLoss, CpuFault -> phase = SimulationPhase.Holding;
       case None -> throw new IllegalStateException("No running scenario");
     }
   }
 
-  private void sampleTour(int second) {
+  private void holdAt(int second) {
+    if (elapsed == second) {
+      phase = SimulationPhase.Holding;
+    }
+  }
+
+  private void sampleLoadCycle(int second) {
     // At 50% load the pump runs at 2 mm/s. At peak load it reaches 5.2 mm/s.
     // The two intermediate loads put the samples at 4.5 and 4.1 mm/s respectively.
     double highLoad = 89.0625;
@@ -313,7 +373,7 @@ final class PlantSimulation {
   private void advanceRecovery() {
     recoverySeconds++;
 
-    if (scenario == Scenario.FeedLoss) {
+    if (feedInterrupted()) {
       if (recoverySeconds < START_DELAY) {
         return;
       }
@@ -323,15 +383,20 @@ final class PlantSimulation {
       }
     } else {
       load = ramp(recoveryLoad, NORMAL_LOAD, recoverySeconds, 15);
-      level = Math.max(NORMAL_LEVEL, level - 0.5);
+      level = Math.clamp(NORMAL_LEVEL, level - 0.5, level + 0.5);
+      faultSeconds = Math.max(0, faultSeconds - 1);
     }
 
-    if (load == NORMAL_LOAD && level == NORMAL_LEVEL && drum == NORMAL_DRUM) {
-      scenario = Scenario.None;
-      phase = Phase.Ready;
+    if (load == NORMAL_LOAD && level == NORMAL_LEVEL && drum == NORMAL_DRUM && faultSeconds == 0) {
+      scenario = SimulationScenario.None;
+      phase = SimulationPhase.Ready;
       elapsed = 0;
       valve = 50;
     }
+  }
+
+  private boolean feedInterrupted() {
+    return scenario == SimulationScenario.FeedLoss || scenario == SimulationScenario.PumpStall;
   }
 
   private static double ramp(double from, double to, long seconds, int duration) {
@@ -339,19 +404,21 @@ final class PlantSimulation {
   }
 
   Sample sample() {
-    Phase visiblePhase =
+    SimulationPhase visiblePhase =
         switch (link) {
           case ONLINE -> phase;
-          case OFFLINE -> Phase.Offline;
-          case RESTORING -> Phase.Recovering;
+          case OFFLINE -> SimulationPhase.Offline;
+          case RESTORING -> SimulationPhase.Recovering;
         };
 
     boolean starting =
-        scenario == Scenario.FeedLoss && phase == Phase.Recovering && recoverySeconds < START_DELAY;
+        feedInterrupted() && phase == SimulationPhase.Recovering && recoverySeconds < START_DELAY;
     boolean ratePending =
-        link == Link.RESTORING || (scenario == Scenario.SensorFault && phase == Phase.Recovering);
+        link == Link.RESTORING
+            || (scenario == SimulationScenario.SensorFault && phase == SimulationPhase.Recovering);
 
     return new Sample(
+        mode,
         scenario,
         visiblePhase,
         elapsed,
@@ -366,38 +433,69 @@ final class PlantSimulation {
         level,
         levelRate,
         valve,
+        faultSeconds / 30.0,
         ratePending);
   }
 
   private String nextAction() {
-    if (paused) {
-      return "Call SetPaused(false) to resume.";
+    if (mode == SimulationMode.Off) {
+      return "Call SetMode with Automatic or Manual to run the simulation.";
     }
     if (link == Link.OFFLINE) {
-      return "Clear PLC-01.ForceCommsLoss to restore tank measurements.";
+      return "Call SetCommsLoss(false) to restore tank measurements.";
+    }
+    String clock = paused ? "Paused. Call Step or SetPaused(false). " : "";
+    if (mode == SimulationMode.Automatic) {
+      if (elapsed < 45) return clock + "Demand falls. P-101 vibration clears at 45 s.";
+      if (elapsed < 90) return clock + "Excess makeup raises TK-200 level to High at 90 s.";
+      if (elapsed < 135) return clock + "Makeup stops. TK-200 level clears at 135 s.";
+      return clock + "Peak demand returns. P-101 vibration reaches High at 180 s.";
     }
     if (link == Link.RESTORING) {
-      return "Wait for a second valid level sample.";
+      return clock + "The next valid level sample restores rate quality.";
     }
-    if (phase == Phase.Recovering) {
-      return "Wait for the plant to return to Ready.";
+    if (phase == SimulationPhase.Recovering) {
+      return clock + "The plant is returning to Ready.";
     }
-
+    if (phase == SimulationPhase.Running) {
+      return clock + progression();
+    }
     return switch (scenario) {
-      case None -> "Call Start with a name from AvailableScenarios.";
+      case None -> "Call Start with a value from AvailableScenarios.";
       case Vibration -> "Call Recover to reduce pump load and vibration.";
       case TankFill -> "Call Recover to isolate makeup and drain TK-200.";
       case FeedLoss ->
           tripped
-              ? "Write P-101.ResetTrip, then call Recover to restore feed."
+              ? "Call ResetTrip, then Recover to restore feed."
               : "Call Recover to restart P-101 and refill the drum.";
+      case PumpStall -> "Call Recover to restart the stalled pump.";
       case SensorFault -> "Call Recover to repair the level transmitter.";
-      case Tour -> {
-        if (elapsed < 45) yield "Demand falls. P-101 vibration clears at 45 s.";
-        if (elapsed < 90) yield "Excess makeup raises TK-200 level to High at 90 s.";
-        if (elapsed < 135) yield "Makeup stops. TK-200 level clears at 135 s.";
-        yield "Peak demand returns. P-101 vibration reaches High at 180 s.";
+      case CoolingLoss -> "Call Recover to restore motor cooling.";
+      case LoadRejection -> "Call Recover to restore steam demand.";
+      case FlameLoss -> "Call Recover to restore pilot flame.";
+      case TankLeak -> "Call Recover to restore tank inventory.";
+      case HeaterFault -> "Call Recover to restore tank temperature control.";
+      case CpuFault -> "Call Recover to clear the CPU diagnostic.";
+    };
+  }
+
+  private String progression() {
+    return switch (scenario) {
+      case Vibration -> "Rising pump load drives vibration High at 12 s.";
+      case TankFill -> {
+        if (elapsed < 30) yield "TK-200 reaches High at 30 s.";
+        if (elapsed < 60) yield "Call Recover before 60 s to prevent HighHigh.";
+        yield "Independent isolation stops the rise at 97% at 66 s.";
       }
+      case FeedLoss, PumpStall -> {
+        if (elapsed < 30) yield "Feed stopped. Drum level reaches Low at 30 s.";
+        yield "Firing runs back. Drum level stabilizes at 18% at 32 s.";
+      }
+      case TankLeak -> "TK-200 loses two points per second until isolation at 15 s.";
+      case CoolingLoss -> "Watch winding temperature rate and bearing temperature rise.";
+      case LoadRejection -> "Falling steam demand raises pressure and outlet temperature.";
+      case HeaterFault -> "Watch tank temperature deviate from its setpoint.";
+      default -> throw new IllegalStateException("No running scenario");
     };
   }
 }

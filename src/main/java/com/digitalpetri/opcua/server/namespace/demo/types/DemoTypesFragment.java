@@ -18,6 +18,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
@@ -33,9 +34,8 @@ import org.jspecify.annotations.Nullable;
  * Registers the Demo namespace's custom {@code DataType} nodes, binary encoding nodes, and codecs
  * under {@code ns=2;s=Demo.Types.<Name>}, then refreshes the server's {@code DataTypeTree}.
  *
- * <p>Must start before {@code DemoValuesFragment}, {@code DemoConstraintsFragment}, and {@code
- * DemoMethodsFragment} so every custom type is visible in the {@code DataTypeTree} and {@code
- * DataTypeManager} before variables and methods reference them.
+ * <p>Starts before the fragments that use these types. A server running only the alarm simulation
+ * needs its enumerations without the unrelated example structures and codecs.
  */
 public final class DemoTypesFragment extends DemoAddressSpaceFragment {
 
@@ -57,13 +57,22 @@ public final class DemoTypesFragment extends DemoAddressSpaceFragment {
   private final UShort namespaceIndex;
   private final SimpleAddressSpaceFilter filter;
 
-  public DemoTypesFragment(OpcUaServer server, DemoNamespace namespace) {
+  public DemoTypesFragment(
+      OpcUaServer server, DemoNamespace namespace, boolean alarmsEnabled, boolean examplesEnabled) {
     super(server, namespace);
 
     this.namespaceIndex = namespace.getNamespaceIndex();
     this.filter = SimpleAddressSpaceFilter.create(getNodeManager()::containsNode);
 
-    getLifecycleManager().addStartupTask(this::registerTypes);
+    if (alarmsEnabled) {
+      getLifecycleManager().addStartupTask(this::registerSimulationTypes);
+    }
+    if (examplesEnabled) {
+      getLifecycleManager().addStartupTask(this::registerExampleTypes);
+    }
+
+    // AttributeWriter and AbstractMethodInvocationHandler both need the subtype chains.
+    getLifecycleManager().addStartupTask(server::updateDataTypeTree);
   }
 
   @Override
@@ -71,7 +80,42 @@ public final class DemoTypesFragment extends DemoAddressSpaceFragment {
     return filter;
   }
 
-  private void registerTypes() {
+  private void registerSimulationTypes() {
+    registerEnumeration(SimulationMode.values(), "How the shared plant is driven.");
+    registerEnumeration(SimulationScenario.values(), "The selected manual incident, or None.");
+    registerEnumeration(SimulationPhase.values(), "The current stage of the simulated process.");
+  }
+
+  // Part 3 §5.8.3. For zero-based, contiguous enumerations EnumStrings is indexed by
+  // the wire value. Build both forms of metadata from the same explicit codes.
+  private <E extends Enum<E> & UaEnumeratedType> void registerEnumeration(
+      E[] constants, String description) {
+    E first = constants[0];
+    NodeId typeId = first.getTypeId().toNodeId(getServer().getNamespaceTable()).orElseThrow();
+    var fields = new EnumField[constants.length];
+    var labels = new LocalizedText[constants.length];
+
+    for (E entry : constants) {
+      int code = entry.getValue();
+      if (code < 0 || code >= labels.length || labels[code] != null) {
+        throw new IllegalArgumentException("Invalid EnumStrings index for " + typeId + ": " + code);
+      }
+      labels[code] = LocalizedText.english(entry.name());
+      fields[code] =
+          new EnumField((long) code, labels[code], LocalizedText.NULL_VALUE, entry.name());
+    }
+
+    UaDataTypeNode typeNode =
+        addDataTypeNode(
+            typeId,
+            first.getTypeName(),
+            description,
+            NodeIds.Enumeration,
+            new EnumDefinition(fields));
+    typeNode.setEnumStrings(labels);
+  }
+
+  private void registerExampleTypes() {
     NamespaceTable nsTable = getServer().getNamespaceTable();
 
     registerDemoOptionSetType(nsTable);
@@ -85,10 +129,6 @@ public final class DemoTypesFragment extends DemoAddressSpaceFragment {
 
     NodeId sparseStatusEnumId = registerSparseStatusEnumType();
     registerOperationalStatusEnumType(sparseStatusEnumId);
-
-    // Refresh DataTypeTree so AttributeWriter and AbstractMethodInvocationHandler see all new
-    // DataType subtype chains immediately.
-    getServer().updateDataTypeTree();
   }
 
   private void registerDemoOptionSetType(NamespaceTable nsTable) {
