@@ -206,7 +206,7 @@ public final class SignalsFragment extends DemoAddressSpaceFragment {
       Function<SignalSample, DataValue> value,
       String... optionalProperties)
       throws UaException {
-    var request =
+    InstantiationRequest.Builder<AnalogItemTypeNode> request =
         InstantiationRequest.of(AnalogItemTypeNode.class, NodeIds.AnalogItemType)
             .includeOptional(BrowsePath.of(new QualifiedName(0, "EngineeringUnits")));
     for (String property : optionalProperties) {
@@ -226,7 +226,7 @@ public final class SignalsFragment extends DemoAddressSpaceFragment {
       NodeId dataType,
       Function<SignalSample, DataValue> value)
       throws UaException {
-    var request =
+    InstantiationRequest.Builder<BaseDataVariableTypeNode> request =
         InstantiationRequest.of(BaseDataVariableTypeNode.class, NodeIds.BaseDataVariableType);
     variable(request, parent, name, description, dataType, value);
   }
