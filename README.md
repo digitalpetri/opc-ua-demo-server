@@ -1,5 +1,5 @@
 ![Docker Pulls](https://img.shields.io/docker/pulls/digitalpetri/opc-ua-demo-server)
- ![Docker Image Version (tag)](https://img.shields.io/docker/v/digitalpetri/opc-ua-demo-server/1.2.0)
+ ![Docker Image Version (tag)](https://img.shields.io/docker/v/digitalpetri/opc-ua-demo-server/1.2.1)
 
 # Eclipse Milo OPC UA Demo Server
 
@@ -59,14 +59,14 @@ directories. The default configuration listens on `opc.tcp://localhost:4840/milo
 
 Published images are available on Docker Hub as `digitalpetri/opc-ua-demo-server`:
 
-- Version tags, such as `1.2.0`, match a [GitHub release](https://github.com/digitalpetri/opc-ua-demo-server/releases).
+- Version tags, such as `1.2.1`, match a [GitHub release](https://github.com/digitalpetri/opc-ua-demo-server/releases).
 - `-SNAPSHOT` and `sha-` tags are development builds from `main`.
 - `latest` is the most recently published image. It can be a release or a development build.
 
 Use a version tag when you need a stable server and configuration format:
 
 ```bash
-docker run --rm -it -p 4840:4840 digitalpetri/opc-ua-demo-server:1.2.0
+docker run --rm -it -p 4840:4840 digitalpetri/opc-ua-demo-server:1.2.1
 ```
 
 In order to have access to the `server.conf` file and security directories, you may want to mount a
@@ -74,7 +74,7 @@ volume mapped to the container's `/app/data` directory:
 
 ```bash
 docker run --rm -it -p 4840:4840 -v /tmp/opc-ua-demo-server-data:/app/data \
-  digitalpetri/opc-ua-demo-server:1.2.0
+  digitalpetri/opc-ua-demo-server:1.2.1
 ```
 
 To build the Docker image yourself:
@@ -149,7 +149,7 @@ defaults of the version you run.
 
 If you copy the full default configuration instead, copy it from the release tag that matches your
 server or image version, for example
-[`v1.2.0`](https://github.com/digitalpetri/opc-ua-demo-server/blob/v1.2.0/src/main/resources/default-server.conf).
+[`v1.2.1`](https://github.com/digitalpetri/opc-ua-demo-server/blob/v1.2.1/src/main/resources/default-server.conf).
 The copy on `main` can be ahead of the newest release. For example, it lists security policies
 that older releases don't support, and those releases fail at startup with
 `No enum constant ... SecurityPolicy`.
