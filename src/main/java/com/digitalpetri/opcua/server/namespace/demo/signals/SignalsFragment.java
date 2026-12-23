@@ -136,6 +136,13 @@ public final class SignalsFragment extends DemoAddressSpaceFragment {
             s -> s.heaterEnabled);
     heater.setTrueState(LocalizedText.english("Heating"));
     heater.setFalseState(LocalizedText.english("Off"));
+
+    scalar(
+        parent,
+        "BatchId",
+        "Starts at B-001 and advances every 24 s when the setpoint rises to 75 °C.",
+        NodeIds.String,
+        s -> s.batchId);
   }
 
   private void addDiagnostics(NodeId parent) throws UaException {

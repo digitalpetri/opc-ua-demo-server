@@ -77,6 +77,22 @@ class SignalSampleTest {
     assertEquals(45, number(at(239).temperature), 0.1);
   }
 
+  // A logged batch includes both heating and cooling, even if nobody reads it for several cycles.
+  @Test
+  void batchIdAdvancesOnlyWhenTheSetpointRises() {
+    assertEquals("B-001", at(0).batchId.value().value());
+    assertEquals("B-001", at(120).batchId.value().value());
+    assertEquals("B-001", at(239).batchId.value().value());
+
+    SignalSample next = at(240);
+    assertEquals(75, number(next.setpoint));
+    assertEquals("B-002", next.batchId.value().value());
+    assertEquals(next.setpoint.sourceTime(), next.batchId.sourceTime());
+
+    assertEquals("B-042", at(41 * 240).batchId.value().value());
+    assertEquals("B-1000", at(999 * 240).batchId.value().value());
+  }
+
   @Test
   void sensorNoiseRepeatsAndHeaterStateTracksDemandThroughoutTheCycle() {
     assertNotEquals(at(0).temperature.value(), at(0).temperatureNoisy.value());

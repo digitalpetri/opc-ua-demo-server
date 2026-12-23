@@ -1,6 +1,7 @@
 package com.digitalpetri.opcua.server.namespace.demo.signals;
 
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Random;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
@@ -14,9 +15,10 @@ final class SignalSample {
   static final int INTERVAL_MILLIS = 100;
 
   private static final int STEP_TICKS = 120;
+  private static final int BATCH_TICKS = 2 * STEP_TICKS;
 
   // One cycle of bounded sensor noise. Sampling order and client count cannot affect it.
-  private static final double[] NOISE = new Random(42).doubles(2 * STEP_TICKS, -1.5, 1.5).toArray();
+  private static final double[] NOISE = new Random(42).doubles(BATCH_TICKS, -1.5, 1.5).toArray();
 
   final long tick;
   private final DateTime time;
@@ -33,6 +35,7 @@ final class SignalSample {
   final DataValue temperatureNoisy;
   final DataValue heaterOutput;
   final DataValue heaterEnabled;
+  final DataValue batchId;
 
   final DataValue intermittent;
   final DataValue uncertain;
@@ -55,7 +58,7 @@ final class SignalSample {
 
     // Alternate heating and cooling steps every 12 s. Taper the damped response to zero
     // residual error at the next step so the measured temperature stays continuous.
-    int cycle = (int) (tick % (2 * STEP_TICKS));
+    int cycle = (int) (tick % BATCH_TICKS);
     boolean heating = cycle < STEP_TICKS;
     double target = heating ? 75 : 45;
     double progress = (cycle % STEP_TICKS) / (double) STEP_TICKS;
@@ -74,6 +77,7 @@ final class SignalSample {
     temperatureNoisy = good(measured + NOISE[cycle]);
     heaterOutput = good(output);
     heaterEnabled = good(output > 0);
+    batchId = good(String.format(Locale.ROOT, "B-%03d", tick / BATCH_TICKS + 1));
 
     // Stagger the two quality windows so one trace is always a good reference for the other.
     int qualityPhase = (int) (tick % 120);

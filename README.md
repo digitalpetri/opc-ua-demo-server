@@ -93,25 +93,28 @@ The volume mount above works the same way with a locally built image.
 
 ## Trending signals
 
-Browse **Objects → Demo → Signals**. The 16 read-only signals run automatically on a shared
-100 ms clock, independently of the alarm simulation. Start with a one-minute chart, 250 ms
-sampling, 1,000 ms publishing, and queue size 1. Use source timestamps.
+Browse **Objects → Demo → Signals**. The 17 read-only signals run automatically on a shared
+100 ms clock, independently of the alarm simulation. For smooth curves, use source timestamps,
+100 ms sampling, 250 ms publishing, and a queue size of 10. Start with a one-minute chart.
 
 - **Waveforms** — Overlay `Sine`, `Cosine`, and `Triangle` on a −100 to +100 axis. Add
   `Sawtooth` and `Square` to compare transitions. All five repeat every 20 s. Plot the Boolean
   `Pulse` on a separate lane to mark each 10 s half-cycle.
 - **Process** — Plot `Setpoint`, `Temperature`, and `TemperatureNoisy` together in °C. The target
   steps between 45 and 75 °C every 12 s. Watch the lag and overshoot alongside `HeaterOutput`
-  on a 0–100% axis and `HeaterEnabled` on a Boolean lane.
+  on a 0–100% axis and `HeaterEnabled` on a Boolean lane. Log `BatchId` with the temperature
+  to identify each heating and cooling cycle. This String starts at `B-001` on server startup
+  and advances every 24 s when the setpoint rises from 45 to 75 °C.
 - **Diagnostics** — Compare `Intermittent` with `Waveforms/Sine` and `Uncertain` with
   `Waveforms/Cosine`. Each 12 s cycle has a 3 s Bad gap on the first trace and a separate
   3 s Uncertain interval with numeric values on the second. Compare `Slow` (10 s holds)
   with `Counter` (Int64, starts at 10 billion on restart, increments once per tick) to check
   logging and notification spacing.
 
-For a missed-peak test, trend `Diagnostics/Spikes` twice. Queue size 1 keeps only the latest
-change, so the 1.5 s peaks are easy to see while the 200 ms peaks can disappear. Try 100 ms
-sampling and queue size 20 at the same publishing interval to retain short peaks.
+For a missed-peak test, monitor `Diagnostics/Spikes` twice. Use 100 ms sampling and 1,000 ms
+publishing for both items. Set one queue size to 1 and the other to 20. Both should show the
+1.5 s peaks at 80%. The larger queue also retains the 200 ms peaks at 100% that the smaller
+queue can miss. Watch several cycles, since a short peak can fall on a publishing boundary.
 
 For Data Access clients, the analog items expose `EngineeringUnits` and `EURange`. Temperature
 signals use 30–90 °C and heater power uses 0–100%. `Slow` adds a calculation `Definition` and

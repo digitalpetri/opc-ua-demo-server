@@ -91,7 +91,13 @@ class SignalsIT {
         Set.of("Sine", "Cosine", "Triangle", "Sawtooth", "Square", "Pulse"));
     checkGroup(
         groups.get("Process"),
-        Set.of("Setpoint", "Temperature", "TemperatureNoisy", "HeaterOutput", "HeaterEnabled"));
+        Set.of(
+            "Setpoint",
+            "Temperature",
+            "TemperatureNoisy",
+            "HeaterOutput",
+            "HeaterEnabled",
+            "BatchId"));
     checkGroup(
         groups.get("Diagnostics"),
         Set.of("Intermittent", "Uncertain", "Spikes", "Counter", "Slow"));
@@ -114,6 +120,7 @@ class SignalsIT {
           switch (name) {
             case "Pulse", "HeaterEnabled" -> NodeIds.Boolean;
             case "Counter" -> NodeIds.Int64;
+            case "BatchId" -> NodeIds.String;
             default -> NodeIds.Double;
           };
       assertEquals(expectedType, node.getDataType(), name);
@@ -154,7 +161,7 @@ class SignalsIT {
 
   // Part 8 §5.3.3.2 requires both LocalizedText labels on a TwoStateDiscreteType.
   @Test
-  void heaterProvidesStateLabelsWhilePulseAndCounterRemainPlainVariables() throws UaException {
+  void heaterProvidesStateLabelsWhilePlainSignalsHaveNoProperties() throws UaException {
     var heater =
         assertInstanceOf(
             TwoStateDiscreteTypeNode.class,
@@ -163,7 +170,7 @@ class SignalsIT {
     assertEquals(LocalizedText.english("Heating"), heater.readTrueState());
     assertEquals(LocalizedText.english("Off"), heater.readFalseState());
 
-    for (String path : List.of("Waveforms.Pulse", "Diagnostics.Counter")) {
+    for (String path : List.of("Waveforms.Pulse", "Diagnostics.Counter", "Process.BatchId")) {
       UaVariableNode node = client.getAddressSpace().getVariableNode(id(path));
       assertEquals(NodeIds.BaseDataVariableType, node.getTypeDefinition().getNodeId());
       assertProperties(node);
@@ -240,11 +247,13 @@ class SignalsIT {
     subscription.create();
     var sine = new LinkedBlockingQueue<DataValue>();
     var temperature = new LinkedBlockingQueue<DataValue>();
+    var batchId = new LinkedBlockingQueue<DataValue>();
     var counter = new LinkedBlockingQueue<DataValue>();
     List<OpcUaMonitoredItem> items =
         List.of(
             monitor("Waveforms.Sine", sine),
             monitor("Process.Temperature", temperature),
+            monitor("Process.BatchId", batchId),
             monitor("Diagnostics.Counter", counter));
     subscription.addMonitoredItems(items);
     subscription.synchronizeMonitoredItems();
@@ -261,6 +270,9 @@ class SignalsIT {
     assertEquals(delta * 100, second.sourceTime().getJavaTime() - first.sourceTime().getJavaTime());
     assertNotEquals(next(sine).value(), next(sine).value());
     assertNotEquals(next(temperature).value(), next(temperature).value());
+
+    String label = assertInstanceOf(String.class, next(batchId).value().value());
+    assertTrue(label.matches("B-[0-9]{3,}"), label);
   }
 
   private OpcUaMonitoredItem monitor(String path, BlockingQueue<DataValue> values) {
